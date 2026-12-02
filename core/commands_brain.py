@@ -52,6 +52,24 @@ class BrainCommands:
                 # проверка заодно узнала, как этот сервер принимает инструменты, — запомним, чтобы не проверять снова
                 self.s.update({"llm": {"tools_modes": {key: r["tools_mode"]}}})
             return r
+        if cmd == "ask_cloud":
+            # 30.11 (владелец: «было бы удобно, если бы пользователь не сам догадывался и такие тесты делал, а система
+            # сама подсказывала»): своя модель долго молчит — в виджете «Ответить через Dewiar». Одно нажатие — согласие
+            # отдать облаку только этот вопрос: тот же вопрос — мозгу Dewiar, а после ответа — сравнение «облако за N с,
+            # своя модель молчала M с» и причина от Ollama, если она её назвала. Своя модель остаётся выбранной
+            from cloud import PROFILE_ID
+            t = getattr(self, "turn", None)
+            q = str(getattr(t, "q", "") or "") if t is not None else ""
+            if not q or not (self.s.get("llm", "profiles") or {}).get(PROFILE_ID):
+                return {"ok": False}
+            own = self.persona_llm() or {}
+            from llm import ollama_diag
+            diag = ollama_diag(own.get("base_url") or "", own.get("model") or "") if str(own.get("base_url") or "").startswith("http://") else ""
+            self._next_cloud = {"t": time.monotonic(), "text": q, "waited": int(time.monotonic() - t.t0),
+                                "own": str(own.get("model") or own.get("name") or "своя модель"), "diag": diag}
+            log.info("☁ «Ответить через Dewiar»: своя модель молчала %d с — тот же вопрос облаку", self._next_cloud["waited"])
+            threading.Thread(target=self.ask, args=(q,), name="ask-cloud", daemon=True).start()
+            return {"ok": True}
         if cmd == "own_fallback":                         # «Если своя модель не отвечает — отвечать через Dewiar» (29.10)
             on = bool(a.get("on"))
             self.s.update({"llm": {"own_fallback": on}})
@@ -179,6 +197,8 @@ class BrainCommands:
                     bases = ((Path(self.workspace.root) / "Близкие").resolve(), (STATE_DIR / "close_out").resolve())   # и отправленное до 0.66
                     p = Path(str(a.get("path") or "")).resolve()
                     t = _mt.guess_type(p.name)[0] or ""
+                    if any(b in p.parents for b in bases) and t.startswith("video/") and p.is_file():
+                        return {"data": _video_poster(p), "video": True}   # видео — кадр-обложка (владелец 01.12)
                     if not any(b in p.parents for b in bases) or not t.startswith("image/") or not p.is_file() or p.stat().st_size > 6 * 1024 * 1024:
                         return {"data": ""}
                     return {"data": f"data:{t};base64," + _b64.b64encode(p.read_bytes()).decode()}
@@ -349,3 +369,37 @@ class BrainCommands:
         if ok is not None:
             self._max_shared_c = (time.time(), ok)
         return {"ok": ok}
+
+
+def _video_poster(p):
+    """Видео из «Близких» — превью в переписке (владелец 01.12: «в превью видео не видно, только ссылки»): кадр на 1-й
+    секунде (короткое — первый), 360 точек по длинной стороне, JPEG; кэш в STATE_DIR/close_posters по пути и времени
+    файла. Нет ffmpeg или кадр не вынулся — "" (студия покажет файл, как раньше)."""
+    import base64
+    import hashlib
+    import subprocess
+    from eyes import ffmpeg_path
+    from settings import STATE_DIR
+    try:
+        st = p.stat()
+        d = STATE_DIR / "close_posters"
+        out = d / (hashlib.sha1(f"{p}|{st.st_mtime_ns}|{st.st_size}".encode()).hexdigest()[:20] + ".jpg")
+        if not out.is_file():
+            exe = ffmpeg_path()
+            if not exe:
+                return ""
+            d.mkdir(parents=True, exist_ok=True)
+            for ss in ("1", "0"):
+                subprocess.run([exe, "-v", "error", "-y", "-ss", ss, "-i", str(p), "-frames:v", "1", "-vf",
+                                "scale='if(gt(iw,ih),360,-2)':'if(gt(iw,ih),-2,360)'", "-q:v", "4", str(out)],
+                               capture_output=True, timeout=20, creationflags=0x08000000 if os.name == "nt" else 0)
+                if out.is_file() and out.stat().st_size > 0:
+                    break
+            if not out.is_file() or not out.stat().st_size:
+                return ""
+            old = sorted(d.glob("*.jpg"), key=lambda q: q.stat().st_mtime)[:-300]    # хранить последние 300
+            for q in old:
+                q.unlink(missing_ok=True)
+        return "data:image/jpeg;base64," + base64.b64encode(out.read_bytes()).decode()
+    except (OSError, subprocess.SubprocessError, ValueError):
+        return ""

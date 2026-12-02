@@ -416,6 +416,7 @@ CAPTURE_RADIUS = 24
 CAPTURE_BAR, CAPTURE_BTNS = 58, 60       # заголовок окна идеи (capture.html, header): высота и место под крестик справа
 ALARM_RADIUS = 26
 SNIP_TITLE = "Dewiar — вырезать с экрана"
+SCENE_TITLE = "Dewiar — образы"
 PAD_TITLE = "Dewiar — блокнот"
 PAD_W, PAD_MIN_H, PAD_GAP, PAD_RADIUS = 440, 520, 14, 22   # блокнот у виджета (pad.html): ширина, высота не меньше, зазор
 PAD_W_MIN, PAD_W_MAX, PAD_H_MIN = 320, 1100, 300   # пределы своего размера листа (растягивают за нижний уголок), px при 100 %
@@ -1265,6 +1266,7 @@ class Api:
             h = self._hwnd(mode)
             w, hh = SIZES[mode]
             x, y = winshell.clamp(h, cx + dx, cy + dy, w, hh) if h else (cx + dx, cy + dy)
+            self._hid_at = (x, y)                  # №1226: и показ из трея — сюда же, а не на место создания окна
             if h:
                 winshell.move(h, x, y)
             self.wins[mode].show()
@@ -1354,7 +1356,9 @@ class Api:
                         print(f"Форма окна не задана: {e}", file=sys.stderr)
                 self._win_shape_events(m)
             self.mode = mode
-            self._place(mode, cx, cy)
+            got = self._place(mode, cx, cy)
+            if [int(cx), int(cy)] != [int(v) for v in got]:  # №1226: в отчёте видно, почему виджет встал не туда
+                _ui_log(f"виджет: место из настроек {int(cx)},{int(cy)} — за краем экрана, поставлен в {got[0]},{got[1]}")
             self._activate()
             self._win_shape_keeper()
             return
@@ -1615,6 +1619,15 @@ class Api:
             except Exception:  # noqa: BLE001
                 pass
             self.wins[self.mode].show()
+            # №1226 (01.12): «не сохраняет расположение окна, приходится сдвигать каждый раз после перезапуска»: с автозапуском
+            # виджет начинает в трее, а показ скрытой формы WinForms возвращает её на место создания окна (у _place — то же,
+            # там двигаем и после показа). Здесь двигали только при первом показе — из трея виджет приходил «по умолчанию»
+            at = getattr(self, "_hid_at", None)
+            if h and at:
+                try:
+                    winshell.move(h, at[0], at[1])
+                except Exception:  # noqa: BLE001
+                    pass
             self._win_shape(self.mode)
             return
         self._gtk(lambda: self._gw(self.mode).show_all())
@@ -1643,6 +1656,12 @@ class Api:
 
     def _hide_now(self):
         if WIN:
+            try:                                      # №1226: где был — туда и вернём при показе (show)
+                h = self._hwnd(self.mode)
+                if h and winshell.visible(h):
+                    self._hid_at = tuple(winshell.get_pos(h))
+            except Exception:  # noqa: BLE001
+                pass
             self.wins[self.mode].hide()
             return
         self._gtk(lambda: self._gw(self.mode).hide())
@@ -1899,6 +1918,8 @@ class Api:
             cmd = ["pkexec", "apt-get", "install", "-y", "--allow-downgrades", "-o", "APT::Status-Fd=1", str(p)]
         if getattr(self, "_upd", {}).get("stage") in ("auth", "install"):
             return {"ok": True, "started": True}                  # уже ставится — студия просто покажет ход
+        # №1250 (01.12, Debian aarch64: «не устанавливается обновление» — в журнале ни следа): что запускаем и чем кончилось
+        _ui_log(f"обновление: ставлю {p.name} — {cmd[0]}{' (окно пароля)' if cmd[0] == 'pkexec' else ''}")
         self._upd = {"stage": "auth", "pct": 0, "line": "", "error": "", "t0": time.time()}
         import threading
         threading.Thread(target=self._run_update, args=(cmd,), name="update", daemon=True).start()
@@ -1914,6 +1935,7 @@ class Api:
                                     env=dict(os.environ, LC_ALL="C.UTF-8"))
         except FileNotFoundError:
             u.update(stage="error", error="нет pkexec — установите вручную: sudo apt install " + cmd[-1])
+            _ui_log("обновление: нет pkexec")
             return
         tail = []
         for raw in proc.stdout:
@@ -1964,6 +1986,7 @@ class Api:
             except OSError:
                 pass
             u.update(stage="error", error=err)
+            _ui_log(f"обновление: не встало (код {rc}): {err[:300]}")
             try:                                          # установщик успел остановить ядро — поднимем прежнее
                 ensure_core()
             except Exception:  # noqa: BLE001
@@ -1985,7 +2008,31 @@ class Api:
         установщик заменит файлы и сам запустит новую версию. Права администратора не нужны (установка в профиль)."""
         if allowed not in p.parents or p.suffix.lower() != ".exe" or not p.is_file():
             return {"ok": False, "error": "это не скачанное обновление Dewiar"}
+        # №1196 (30.11): Dewiar поставили в «D:\Program Files\Dewiar» (первый раз — с правами администратора), а тихое
+        # обновление идёт без них — «Невозможно открыть файл для записи … LICENSE.txt», и так при каждом обновлении.
+        # Папка закрыта для записи — тот же установщик с правами администратора (Windows спросит один раз за обновление);
+        # новую версию запускает сторож (без этих прав), а не установщик (/NOLAUNCH)
+        try:
+            here = Path(winshell.pythonw()).resolve().parent.parent
+        except Exception:  # noqa: BLE001
+            here = None
+        admin = bool(here and (here / "app" / "ui" / "app.py").is_file() and not winshell.can_write(here))
         CORE_EXPECTED[0] = time.time() + 600                 # ядро останавливает обновление — сторож не поднимает
+        if admin:
+            from settings import STATE_DIR
+            try:
+                (STATE_DIR / "update.run").write_text(p.name, encoding="utf-8")
+            except OSError:
+                pass
+            if not winshell.run_elevated(p, f'/S /UPDATE /NOLAUNCH /D={here}'):
+                try:
+                    (STATE_DIR / "update.run").unlink()
+                except OSError:
+                    pass
+                CORE_EXPECTED[0] = 0
+                return {"ok": False, "error": f"Dewiar стоит в папке {here}, куда без прав администратора не записать, а Windows их "
+                        "не дала. Нажмите «Обновить» ещё раз и ответьте «Да» — или переустановите Dewiar в папку по умолчанию"}
+            _ui_log(f"обновление — с правами администратора: папка {here} закрыта для записи")
         try:
             winshell.core_call(WS_PORT, self.token, "quit")
         except Exception:  # noqa: BLE001
@@ -2000,13 +2047,15 @@ class Api:
             (STATE_DIR / "update.run").write_text(p.name, encoding="utf-8")
         except OSError:
             pass
-        try:
-            inst = subprocess.Popen(_update_cmd(p), creationflags=winshell.DETACHED, close_fds=True)
-        except OSError as e:
-            return {"ok": False, "error": f"установщик не запустился: {e}"}
+        inst_pid = 0
+        if not admin:
+            try:
+                inst_pid = subprocess.Popen(_update_cmd(p), creationflags=winshell.DETACHED, close_fds=True).pid
+            except OSError as e:
+                return {"ok": False, "error": f"установщик не запустился: {e}"}
         try:                                     # страховка: установщик не запустил новую версию — запустит сторож
             exe = winshell.pythonw()
-            relaunch_after(inst.pid, Path(exe).resolve().parent.parent, exe, Path(__file__).resolve())
+            relaunch_after(inst_pid or int(time.time()), Path(exe).resolve().parent.parent, exe, Path(__file__).resolve())
         except Exception as e:  # noqa: BLE001
             _ui_log(f"сторож обновления не запущен: {e}")
         import threading
@@ -2022,6 +2071,14 @@ class Api:
         if not WIN or allowed not in p.parents or p.suffix.lower() != ".exe" or not p.is_file():
             return {"ok": False, "error": "это не скачанное обновление Dewiar"}
         CORE_EXPECTED[0] = time.time() + 600                 # установщик остановит ядро — сторож не поднимает
+        try:
+            here = Path(winshell.pythonw()).resolve().parent.parent
+            if (here / "app" / "ui" / "app.py").is_file() and not winshell.can_write(here):   # №1196: папка закрыта — с правами
+                if not winshell.run_elevated(p):
+                    return {"ok": False, "error": f"Папка {here} закрыта для записи без прав администратора, а Windows их не дала"}
+                return {"ok": True}
+        except Exception:  # noqa: BLE001
+            pass
         try:
             os.startfile(str(p))  # noqa: S606 — проверенный (sha256) установщик из своей папки обновлений
         except OSError as e:
@@ -2248,7 +2305,9 @@ class Api:
         # Linux: своя рамка — чёрная полоса заголовка и скруглённые углы со всех сторон (системная рамка GNOME
         # светлая и снизу квадратная). Перетаскивание и размер — через сам оконный менеджер (прилипание к краям
         # работает). Вернуть системную рамку: settings.ui.studio_frame = "native".
-        own = not WIN and ui_settings().get("studio_frame", "custom") != "native"
+        # №1244 (01.12, Mac): «окно нельзя перемещать по экрану, только размер — кнопками по краям»: свою рамку двигает
+        # GTK (begin_move_drag), а на Mac его нет — студия на Mac в системной рамке macOS (двигается за заголовок)
+        own = not WIN and not MAC and ui_settings().get("studio_frame", "custom") != "native"
         sw, sh = self._studio_size()
         skin, light = ui_skin()                     # тема — сразу в адресе: студия открывается в своём стиле, без вспышки
         url, bridge = self._bridged(self._url("settings.html", ("&frame=1" if own else "") + "&skin=" + urllib.parse.quote(skin) + ui_zoom_q() + query + ("#" + page if page else "")))
@@ -3030,6 +3089,78 @@ class Api:
         except Exception as e:  # noqa: BLE001
             print(f"Окно «Вырезать с экрана»: {e}", file=sys.stderr)
             return False
+
+    def scene_open(self, mode="music"):
+        """«Образы» во весь экран (30.11; люди: «как скринсейвер, когда музыка играет — для релакса»): кнопка ⤢ во вкладке
+        «Образы» блокнота. Окно одно (уже открыто — показать), невидимое, пока страница не подняла сцену (scene_show)."""
+        import threading
+        from urllib.parse import quote
+        if getattr(self, "_scene", None) is not None:
+            self._focus_title(SCENE_TITLE)
+            return True
+        self._scene = "opening"
+        mode = mode if mode in ("music", "radar", "dream", "calm", "breath", "guess", "mine") else "music"
+
+        def make():
+            import webview
+            try:
+                url, bridge = self._bridged(self._url("scene.html", "&mode=" + quote(mode)))
+                win = webview.create_window(SCENE_TITLE, url, width=1280, height=800, frameless=True, easy_drag=False, on_top=True,
+                                            focus=True, hidden=True, resizable=True, background_color="#0b0c16", js_api=bridge, **_no_shadow())
+            except Exception as e:  # noqa: BLE001
+                print(f"Окно «Образы»: {e}", file=sys.stderr)
+                self._scene = None
+                return
+            self._scene = win
+            win.events.closed += lambda *a: setattr(self, "_scene", None) if getattr(self, "_scene", None) is win else None
+        threading.Thread(target=make, daemon=True).start()
+        return True
+
+    def scene_show(self):
+        """Сцена готова — окно на весь монитор, поверх всех и в фокусе (как «Вырезать с экрана»)."""
+        win = getattr(self, "_scene", None)
+        if win is None or win == "opening":
+            return False
+        try:
+            if WIN:
+                win.show()
+                hw = winshell.hwnd(SCENE_TITLE)
+                # владелец 01.12: «нажал во весь экран — открылось на втором мониторе, у меня их три» — на мониторе
+                # блокнота (откуда нажали), а не там, где Windows поставила новое окно
+                ph = winshell.hwnd(PAD_TITLE)
+                mon = (winshell.monitor_area(ph) if ph else None) or (winshell.monitor_area(hw) if hw else None)
+                if mon:
+                    l, t, r, b = mon
+                    win.resize(int(round(r - l)), int(round(b - t)))
+                    winshell.move(hw, l, t)
+                return True
+
+            def run():
+                from gi.repository import Gtk
+                gw = next((g for g in Gtk.Window.list_toplevels() if g.get_title() == SCENE_TITLE), None)
+                if gw is None:
+                    return False
+                gw.show_all()
+                if not _fullscreen_like(gw, PAD_TITLE):
+                    gw.fullscreen()
+                _present(gw)
+                return True
+            if not self._gtk(run, timeout=5):
+                win.show()
+            return True
+        except Exception as e:  # noqa: BLE001
+            print(f"Окно «Образы»: {e}", file=sys.stderr)
+            return False
+
+    def scene_close(self):
+        """Esc, двойной щелчок или ✕ — окно убрать (вкладка блокнота оживёт сама, когда он снова в фокусе)."""
+        win, self._scene = getattr(self, "_scene", None), None
+        if win is not None and win != "opening":
+            try:
+                win.destroy()
+            except Exception:  # noqa: BLE001
+                pass
+        return True
 
     def snip_close(self, done=False):
         """Выделили (done) или отменили (Esc): окно убрать; блокнот — открыть (с вырезанным) или вернуть, как был."""
@@ -3842,7 +3973,7 @@ JS_API = (
     "open_skills_folder", "open_url", "pad_flip", "pad_full", "pad_hide", "pad_mode_mark", "pad_resize", "pad_size",
     "pad_toggle", "pick_file", "pick_folder", "play_open", "quit_all", "resize_card", "rest_note", "rest_toggle", "restart",
     "restart_core", "run_installer", "save_copy", "save_file", "save_file_b64", "save_pos", "set_mode", "set_on_top", "set_zoom", "shot_hide",
-    "show", "show_alarm", "show_capture", "snip_close", "snip_open", "snip_show", "studio_close", "studio_max", "studio_min",
+    "scene_close", "scene_open", "scene_show", "show", "show_alarm", "show_capture", "snip_close", "snip_open", "snip_show", "studio_close", "studio_max", "studio_min",
     "to_tray", "toggle_settings", "tray_back", "update_progress",
 )
 _BRIDGE_OWN = frozenset({"pywebviewMoveWindow", "pywebviewAsyncCallback"})   # служебные вызовы pywebview (без ключа)
@@ -4237,6 +4368,24 @@ def _keep_on_screen(gw, center=False):
     fit(True)
     GLib.timeout_add(150, lambda: fit(False))
     GLib.timeout_add(600, lambda: fit(False))
+
+
+def _fullscreen_like(gw, title):
+    """Окно — во весь экран на том мониторе, где окно с заголовком title (блокнот: оттуда нажали ⤢). Нет его — False."""
+    from gi.repository import Gtk
+    ref = next((g for g in Gtk.Window.list_toplevels() if g.get_title() == title and g.get_window() is not None and g.get_visible()), None)
+    if ref is None:
+        return False
+    try:
+        disp = ref.get_display()
+        mon = disp.get_monitor_at_window(ref.get_window())
+        idx = next(i for i in range(disp.get_n_monitors()) if disp.get_monitor(i) == mon)
+        g = mon.get_geometry()
+        gw.move(g.x, g.y)
+        gw.fullscreen_on_monitor(gw.get_screen(), idx)
+        return True
+    except Exception:  # noqa: BLE001 — старый GTK без fullscreen_on_monitor: как раньше
+        return False
 
 
 def _present(gw):

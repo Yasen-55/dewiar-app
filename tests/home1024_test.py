@@ -109,6 +109,10 @@ try:
         pg.evaluate("S.features = Object.assign({}, S.features, { prompter: false }); S.ui.home_apps = ['chat', 'prompter']; hmNav(); hmRender()"); time.sleep(0.2)
         ok(not pg.is_visible("nav button[data-p='prompter']") and pg.locator("#hm-apps .hm-app[data-app='prompter']").count() == 0,
            "суфлёр выключен в «Возможностях» — его нет ни на главной, ни в меню")
+        # «Компания» — первой в «Работе», как бы ни стояли значки на главной (владелец 30.11, 22:51)
+        pg.evaluate("S.features = Object.assign({}, S.features, { team: true, clients: true, sites: true }); S.ui.home_apps = ['chat', 'pbot', 'sites', 'clients', 'team']; hmNav()"); time.sleep(0.3)
+        first = pg.evaluate("(() => { let e = [...document.querySelectorAll('nav .ng')].find(g => g.dataset.foldK === 'Работа'); e = e && e.nextElementSibling; while (e && e.tagName === 'BUTTON' && e.hidden) e = e.nextElementSibling; return e ? e.dataset.p : ''; })()")
+        ok(first == "team", f"«Компания» — первой в «Работе», хоть на главной она последней: {first!r}")
         # группы меню сворачиваются и запоминают это
         pg.evaluate("S.ui.home_apps = null; S.features = Object.assign({}, S.features, { prompter: true }); hmNav()")
         pg.click("nav .ng:text-is('Настройка')"); time.sleep(0.8)
@@ -125,6 +129,13 @@ try:
         ok(pg.is_visible("nav button[data-p='ears']"), "развернули с клавиатуры (Enter)")
         pg.set_viewport_size({"width": 760, "height": 900}); time.sleep(0.4)
         ok(pg.evaluate("document.documentElement.scrollWidth <= innerWidth + 1"), "узкое окно — без прокрутки вбок")
+        # №1219: окно 2560 — «Главная» посередине, не прижата влево с пустой половиной справа; узкое — как было, слева
+        pg.set_viewport_size({"width": 2560, "height": 1300}); pg.evaluate("document.querySelector('nav button[data-p=\"home\"]').click()"); time.sleep(0.4)
+        g = pg.evaluate("(() => { const m = document.querySelector('main').getBoundingClientRect(), b = document.getElementById('hm-body').getBoundingClientRect(); return { l: b.left - m.left, r: m.right - b.right, w: b.width }; })()")
+        ok(g["w"] >= 1300 and abs(g["l"] - g["r"]) < 40, f"№1219: широкое окно — «Главная» шире и посередине: {g}")
+        pg.set_viewport_size({"width": 1400, "height": 1000}); time.sleep(0.3)
+        g2 = pg.evaluate("(() => { const m = document.querySelector('main').getBoundingClientRect(), b = document.getElementById('hm-body').getBoundingClientRect(); return b.left - m.left; })()")
+        ok(g2 < 60, f"обычное окно — как прежде, от левого края: {g2}")
         # 25.10, владелец: «в блоке „Блокнот · «Главное»“ сырой маркдаун без форматирования с решётками»
         pg.set_viewport_size({"width": 1400, "height": 1000}); pg.evaluate("document.querySelector('nav button[data-p=\"home\"]').click()"); time.sleep(0.4)
         pg.evaluate("""HM.data.pad = { name: 'Главное', text: '# Главное\\n**Ответы для GitHub** — по одному на обращение, `можно` вставлять\\n## Шаги\\n- [x] поставить vLLM\\n- *спокойно* [ссылка](https://x.y)\\n> Спасибо за точное описание\\n```mermaid\\nflowchart TD\\nA-->B\\n```' }; hmRender()""")

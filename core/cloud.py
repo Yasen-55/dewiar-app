@@ -70,7 +70,9 @@ def fetch(url, key, path, timeout=10, body=None):
     if r.status_code >= 400 or not isinstance(d, dict):
         msg = ((d.get("error") or {}).get("message") if isinstance(d, dict) and isinstance(d.get("error"), dict) else "") or \
             f"облако ответило ошибкой {r.status_code}"
-        raise CloudError(msg)
+        err = CloudError(msg)
+        err.code = str(((d.get("error") or {}).get("code") or "") if isinstance(d, dict) and isinstance(d.get("error"), dict) else "")
+        raise err
     return d
 
 
@@ -81,6 +83,8 @@ def low_text(c):
     n = int(c.get("turns") or 0)
     left = f" — осталось около {n} " + ("ответа" if n % 10 == 1 and n % 100 != 11 else "ответов") + ". "
     co = c.get("company") if isinstance(c.get("company"), dict) else None
+    if co and co.get("own_wallet"):                    # руководитель со счётом dewiar.pro (30.11): заряд — его собственный
+        co = None
     if co and co.get("role") != "owner":
         return (f"Баланс компании «{co.get('name')}» закончился — я не смогу отвечать, пока руководитель его не пополнит. " if c.get("empty")
                 else f"Баланс компании «{co.get('name')}» на исходе{left}") + "Скажите руководителю: пополнить — у него в «Мозге»."
@@ -422,13 +426,13 @@ class Cloud:
         return fetch(self.url, self.key, "/autopay", body=body)
 
     def company(self, args):
-        """«Компания» (пилот 18.11, сервер — cloud/company.php): op info|join|create {name, move}|invite|seat|remove|limit|leave|uninvite.
+        """«Компания» (пилот 18.11, сервер — cloud/company.php): op info|join|create {name, move}|invite|seat|remove|limit|leave|uninvite|fund {amount}|withdraw {amount}.
         Ответ — {company: {...}} (и code у приглашения); после изменения заряд обновляется сразу (кто платит — поменялось)."""
         if not self.key:
             raise CloudError("сначала подключите ключ Dewiar")
-        body = {k: args[k] for k in ("op", "code", "name", "key", "lim", "move") if k in args and args[k] is not None}
+        body = {k: args[k] for k in ("op", "code", "name", "key", "lim", "move", "amount") if k in args and args[k] is not None}
         r = fetch(self.url, self.key, "/company", body=body)
-        if body.get("op") in ("join", "leave", "remove", "seat", "limit", "create"):
+        if body.get("op") in ("join", "leave", "remove", "seat", "limit", "create", "fund", "withdraw"):
             threading.Thread(target=self.refresh, daemon=True).start()
         return r
 

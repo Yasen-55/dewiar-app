@@ -2662,6 +2662,11 @@ let NO_GZ = "";                         // адрес облака Dewiar, не 
    Сайт забыл — 409 pre_unknown, тогда целиком. Отпечаток — не криптография: хранится под ключом этого человека. */
 let PRE_ON = "";
 const PRE_OK = new Set();
+/* 1.1.3 — «только новое» по кусочкам (как core/llm.py _pre_pack2; владелец 29.11: «давай сделаем всё, что можно»): набор
+   действий от вопроса к вопросу разный, один отпечаток на всё срабатывал у 7 запросов из 17. Сайт с X-Dewiar-Pre-On: 2
+   хранит правила и каждое действие отдельно — шлём отпечатки по порядку (dewiar_pre2) и только новые куски (dewiar_pre2_put). */
+let PRE_V2 = "";
+const PRE_PIECES = new Set();
 function preHash(str) {
   let h1 = 0xdeadbeef, h2 = 0x41c6ce57, h3 = 0x9e3779b1, h4 = 0x85ebca6b;
   for (let i = 0; i < str.length; i++) { const c = str.charCodeAt(i);
@@ -2866,7 +2871,15 @@ async function llmStream(messages, tools, onText, signal, opt = {}) {
   if (gz) hdr["Content-Encoding"] = "gzip";
   let wire = body, preH = "", preMode = "";
   const m0 = body.messages && body.messages[0];
-  if (gz && PRE_ON === llmBase() && m0 && m0.role === "system" && typeof m0.content === "string" && S.llm.pre !== false) {
+  let preList = null;
+  if (gz && PRE_V2 === llmBase() && m0 && m0.role === "system" && typeof m0.content === "string" && S.llm.pre !== false) {
+    const hs = preHash(m0.content), ts = body.tools || [], ht = ts.map(t => preHash(JSON.stringify(t))), put = {};
+    [[hs, m0.content]].concat(ht.map((h, i) => [h, ts[i]])).forEach(([h, piece]) => { if (opt.preFull || !PRE_PIECES.has(llmBase() + "|" + h)) put[h] = piece; });
+    wire = Object.assign({}, body, { messages: body.messages.slice(1), dewiar_pre2: { s: hs, t: ht } }); delete wire.tools;
+    const n = Object.keys(put).length;
+    if (n) wire.dewiar_pre2_put = put;
+    preList = [hs].concat(ht); preMode = !n ? "use" : n === ht.length + 1 ? "put" : "part";
+  } else if (gz && PRE_ON === llmBase() && m0 && m0.role === "system" && typeof m0.content === "string" && S.llm.pre !== false) {
     preH = preHash(JSON.stringify([m0.content, body.tools || []]));
     if (PRE_OK.has(llmBase() + "|" + preH) && !opt.preFull) {
       wire = Object.assign({}, body, { messages: body.messages.slice(1), dewiar_pre: preH }); delete wire.tools; preMode = "use";
@@ -2875,10 +2888,13 @@ async function llmStream(messages, tools, onText, signal, opt = {}) {
   const r = await http("POST", url, { headers: hdr, body: wire, stream: true, timeout: 180000, signal, idle: opt.idle || 75000,
     onChunk: (chunk) => { if (err) return; buf += chunk; const parts = buf.split("\n"); buf = parts.pop(); try { parts.forEach(line); } catch (e) { err = e; } } });
   if (buf) { try { line(buf); } catch (e) { err = err || e; } }
-  { const [on, ph] = String(r.pre || "").split("|");
-    if (on === "on" && brainKind() === "dewiar") PRE_ON = llmBase();
+  { const [on, ph, p2] = String(r.pre || "").split("|");
+    if (/^on/.test(on) && brainKind() === "dewiar") PRE_ON = llmBase();
+    if (on === "on2" && brainKind() === "dewiar") PRE_V2 = llmBase();       // 1.1.3: сайт хранит куски (Net.java pre)
+    if (preList && p2 === "ok") preList.forEach(h => PRE_PIECES.add(llmBase() + "|" + h));
     if (preH && ph === preH) PRE_OK.add(llmBase() + "|" + preH); }
-  if (r.status === 409 && preMode === "use" && /pre_unknown/.test(String(r.body || ""))) {
+  if (r.status === 409 && (preMode === "use" || preMode === "part") && /pre_unknown/.test(String(r.body || ""))) {
+    if (preList) preList.forEach(h => PRE_PIECES.delete(llmBase() + "|" + h));
     PRE_OK.delete(llmBase() + "|" + preH); plog("info", "Dewiar cloud: the site forgot the request start — sending it whole");
     return llmStream(messages, tools, onText, signal, Object.assign({}, opt, { preFull: true }));
   }
@@ -3225,6 +3241,7 @@ async function ask(text, opts = {}) {
   turnAtt = att; turnAsk = opts.hidden ? "" : text;    // hidden — просьба приложения (сканер, сводка): без проверки
   if (!opts.hidden) prefSet("act_at", String(Math.round(Date.now() / 1000)));   // 1.0.36: другим устройствам — когда говорили здесь
   const cap = !opts.hidden && captureAt && Date.now() - captureAt < 120000; captureAt = 0;     // сказано после «Записать»
+  if (!opts.hidden && !att.length) { const mw = myWordsDo(text); if (mw) { plog("info", `🗝 «${clip(text, 60)}» — мои слова: «${clip(mw, 60)}»`); text = mw; } }   // №1217
   let fast = opts.hidden || kidsOn() ? null : att.length ? (remindAttQuick(text, att) || (() => { const say = noteQuick(text, att); return say ? { say } : null; })()) : await quick(text);
   if (cap && (!fast || fast.switchTo)) fast = { say: ideaNote(text, att) };       // не напоминание и не заметка по форме — в «Идеи»
   if (cap) captureBack();
@@ -4125,7 +4142,49 @@ function lookQuick(t) {
   const cur = lookOf(p), auto = lookIsAuto(p);
   return { say: auto ? `Хорошо, образ буду выбирать сама — каждый час новый. Сейчас — «${lookName(p, cur)}».` : !cur ? "Вернула обычный образ." : `Готово — образ «${lookName(p, cur)}».` };
 }
+/* «Мои слова» (№1217, 01.12: «Сказал Лире: запомни, когда я говорю „Включи музыку“, это значит надо запустить Namida.
+   „Хорошо, запомнила“. Тут же проверяю — запускает радио… И так всегда»). «Запомнила» уходило в память модели, а «включи
+   музыку» ловит быстрая команда раньше модели. Теперь — своё слово до всех быстрых команд: S.my_words [{say, do}], до 40;
+   «забудь «…»» — как было. Близнец — core/mywords.py, правила те же. */
+const MW_INF = Object.fromEntries(/запустить|запусти|открыть|открой|включить|включи|выключить|выключи|поставить|поставь|позвонить|позвони|показать|покажи|найти|найди|сделать|сделай|напомнить|напомни|написать|напиши|отправить|отправь|сказать|скажи|рассказать|расскажи|прочитать|прочитай|закрыть|закрой|остановить|останови|сыграть|сыграй|играть|играй|проиграть|проиграй/.source.split("|").reduce((a, w, i, l) => (i % 2 ? a : a.concat([[w, l[i + 1]]])), []));   // пары «запустить|запусти» — данные, не фразы
+const MW_TEACH = /^(?:[а-яa-z-]+,\s*)?(?:запомни(?:те)?|учти|знай|давай договоримся|договоримся)?\s*[,:]?\s*(?:что\s+|:\s*)?(?:когда|если)\s+я\s+(?:говорю|скажу|пишу|напишу|прошу)\s+(.+)$/i;
+const MW_FORGET = /^(?:[а-яa-z-]+,\s*)?(?:забудь|удали|отмени|убери)\s+(?:что\s+)?(?:когда\s+я\s+говорю\s+|слова?\s+|команду\s+)?["«„“](.+?)["»“”]\s*$/i;
+function mwNorm(t) {
+  t = String(t || "").toLowerCase().replace(/ё/g, "\u0435").replace(/["«»„“”]/g, "").trim().replace(/[.!?,;:]+$/, "");
+  return t.replace(/^пожалуйста\s+/, "").replace(/\s+пожалуйста$/, "").replace(/\s+/g, " ").trim();
+}
+function mwTeach(text) {
+  const t = String(text || "").replace(/\s+/g, " ").trim(), m = t.match(MW_TEACH);
+  if (!m) return null;
+  const rest = m[1].trim(), q = rest.match(/^["«„“](.+?)["»“”]\s*(.*)$/);
+  let say, after;
+  if (q) { say = q[1]; after = q[2]; }
+  else { const s = rest.search(/\s*(?:,|—|–|\s-\s|\s(?:это\s+)?(?:значит|означает)\s|\sто\s)/); if (s < 0) return null; say = rest.slice(0, s); after = rest.slice(s); }
+  let a = after.replace(/^[\s,:—–-]+/, "").replace(/^(?:то\s+)?(?:это\s+)?(?:значит|означает)\s*[,:]?\s*/i, "").replace(/^(?:то|тогда)\s+/i, "")
+    .replace(/^(?:тебе\s+)?(?:надо|нужно|следует|ты\s+должна|должна|нужно\s+чтобы\s+ты|чтобы\s+ты)\s+/i, "").replace(/[.!]+$/, "").trim();
+  const w = a.split(" "); if (MW_INF[w[0].toLowerCase()]) a = [MW_INF[w[0].toLowerCase()], ...w.slice(1)].join(" ");
+  say = mwNorm(say);
+  if (!say || !a || say.split(" ").length > 7 || mwNorm(a) === say) return null;
+  const taught = /^(?:[а-яa-z-]+,\s*)?(?:запомни|учти|знай|давай договоримся|договоримся)/i.test(t);
+  if (!taught && !/^[а-яё-]+(?:и|й|ь|те)(?:сь|ся)?(?:\s|$)/.test(a.toLowerCase())) return null;
+  return { say, do: a };
+}
+function myWordsDo(text) {
+  const n = mwNorm(String(text || "").replace(/^[а-яa-z-]+,\s*/i, "")), n2 = mwNorm(text);
+  const w = (S.my_words || []).find(x => x && x.say && (x.say === n || x.say === n2));
+  return w ? w.do : "";
+}
+function myWordsQuick(text) {
+  const tw = mwTeach(text);
+  if (tw) { S.my_words = [...(S.my_words || []).filter(x => x.say !== tw.say), tw].slice(-40); saveS();
+    return { say: `Запомнила: «${tw.say}» — это «${tw.do}». Скажете — сразу сделаю. Передумаете — «забудь «${tw.say}»».` }; }
+  const m = String(text || "").replace(/\s+/g, " ").trim().match(MW_FORGET), f = m ? mwNorm(m[1]) : "";
+  if (f && (S.my_words || []).some(x => x.say === f)) { S.my_words = S.my_words.filter(x => x.say !== f); saveS(); return { say: `Забыла «${f}» — теперь как обычно.` }; }
+  return null;
+}
+
 async function quick(text) {
+  { const mw = myWordsQuick(text); if (mw) return mw; }
   { const bq = await bugQuick(text.replace(/^[А-ЯЁA-Z][а-яёa-z-]+\s*,\s*(?=\S)/, (m) => findPersona(m.replace(/[\s,]/g, ""), true) ? "" : m)); if (bq) return bq; }
   // «Лира, позвони…», «Лира открой сканер» — имя персонажа в начале не мешает быстрым ответам
   const t = text.toLowerCase().replace(/ё/g, "е").replace(/[.!?,]+$/g, "").replace(/\s+/g, " ").trim()
@@ -4560,6 +4619,11 @@ const CLAIMS = [
   // а make_app ни разу. Короткое «делаю / собираю / готово» на просьбу сделать программу — тоже обещание без дела
   { rx: /^[\s\W]*(?:(?:хорошо|отлично|окей|ок|конечно|сейчас|секунду|итак|теперь|так)[,.!—–\s-]*)*(?:собираю|делаю|создаю|строю|рисую|генерирую|пишу\s+код|начинаю|приступаю|готово|сделано|готов[ао]?)(?![а-яё])/i,
     tool: "make_app", what: "делаешь или уже сделал программу", short: 300, user: MAKE_ASK_RX },
+  // №1232, №1233 (01.12): «Голограмма „Lumpen PLAZmA“ на экране, сохранена в „Мой день“ → „Сделанное“» — ни одного
+  // действия за ход («не вызвав программу, сообщает, что сделано — сильно раздражает»). В «Сделанное» попадает только
+  // сделанное make_app или start_task; «… на экране» — итог, а не обещание (просили что угодно — хоть «покажи метафору»)
+  { rx: /(?:сохранен[аоы]?|сохранил[аи]?|положил[аи]?|лежит|найд[её]шь|появил[аио]?сь|добавил[аи]?)[^.!?]{0,40}«?Сделанн|^(?![^.!?]*(?:нажм|нажи|посмотр|глян|взглян|видишь|видите|провер|открой|найди|зайди|выбери|справа|слева|сверху|снизу|внизу|вверху|у\s+(?:тебя|вас)\s+на))[^.!?]{2,70}\sна\s+(?:твоём\s+|вашем\s+)?экране(?:\s*[,.!]|\s+(?:и|—|–))/im,
+    tool: "make_app|start_task|open_made", what: /сделал(а) и показал(а) на экране/.source },   // подсказка модели, не интерфейс
   // «Открыла сканер», «Наведите камеру на код» — без scan_code сканер не открылся (отзыв 11.10)
   { rx: /(?:открыл[аи]?|открываю|запускаю|запустил[аи]?|включил[аи]?|включаю)\s+(?:тебе\s+|вам\s+)?сканер|наведите\s+(?:камеру|телефон)\s+на\s+(?:код|qr|штрих)/i,
     tool: "scan_code", what: "открыл(а) сканер" },
@@ -4672,6 +4736,10 @@ function claimedAction(text, called, asked) {
   // работал(а) пальцами в другом приложении — «открылось на экране», «включаю» там правда: не путаем с make_app и радио
   if (called && [...called].some(n => HANDS_SET.has(n))) return null;
   if (called && (called.has("take_photo") || called.has("show_photo")) && t.length < 400) return null;
+  // №1234 (01.12): «Сейчас я вызываю make_app. Результат будет виден в „Сделанное“» — имя инструмента в ответе, а вызова
+  // нет: это обещание, а не дело (модель «чинит» ошибку словами). Любое имя действия, которое не вызвано за ход
+  const nm = t.match(/(?:вызыва[юе]т?|вызов[уе]т?|вызвал[аи]?|запуска[юе]т?|запущ[уе]|использу[юе]т?|применя[юе]т?|через)\s+(?:инструмент\s+|функци[юи]\s+)?[«"`']?([a-z]+_[a-z_]+)/i);
+  if (nm && !(called && called.has(nm[1].toLowerCase()))) return { tool: nm[1].toLowerCase(), what: /сказал(а), что вызываешь /.source + nm[1] };
   return CLAIMS.find(c => c.rx.test(t) && (!c.short || t.length <= c.short) && (!c.user || c.user.test(String(asked || ""))) && !(c.noOffer && /(?:^|[^а-яё])(?:если|хотите|могу|можно|скажите)(?![а-яё])/i.test(t)) && !(called && c.tool.split(" ")[0].split("|").some(n => called.has(n)))) || null;
 }
 /* ---------- экзамен телефона 0.9.18 (03.11, сдано 55 из 72): поручение — а дела нет ----------
@@ -9189,6 +9257,8 @@ function syncApply(it) {
     return true;
   }
   if (it.kind === "reminder") {
+    // «услышали» на другом устройстве (01.12): здесь замолкнуть и убрать из шторки; сама запись — не напоминание
+    if (/^ack-/.test(it.id)) { if (!del && d.kind === "ack" && D.remAcked) D.remAcked(String(d.ack_of || it.id.slice(4)), String(+d.acked || 0)); return false; }
     if (del) { D.alarmCancel(it.id); return true; }
     const exists = JSON.parse(D.alarms() || "[]").some(x => x.id === it.id);
     if (!d.repeat && +d.at < Date.now() - 300000 && !exists) return false;
@@ -9312,8 +9382,9 @@ async function syncRun(manual) {
   const all = good.some(r => r.d.all) ? Object.values(merged).sort((x, y) => (y.me - x.me) || ((y.seen || 0) - (x.seen || 0))) : null;
   const chs = res.map(r => ({ home: !!r.c.home, via: r.c.via, ok: r.skip ? (homeLastErr ? false : null) : !!r.ok, error: r.err ? r.err.message : r.skip ? homeLastErr : "" }));
   if (first) {
+    const sst = syncSt() || {};
     syncStatus = { ok: true, at: Date.now(), error: "", devices: devs, all, counts: good.reduce((o, r) => ({ sent: o.sent + r.sent, got: o.got + r.got }), { sent: 0, got: 0 }),
-      via: syncChan().via, chans: chs };
+      via: syncChan().via, chans: chs, e2e: { on: !!(S.sync && S.sync.e2e), key: !!syncKeyGet(), locked: +sst.locked || 0, undec: +sst.undec || 0 } };
     if (all) { DEVS = all; try { devFresh(); bsBoot(); } catch (e) { } }
     const cr = good.find(r => !r.c.home);
     if (cr) { NEAR = { near: cr.d.near || [], asks: cr.d.asks || [] }; try { devNearFresh(); } catch (e) { } }
@@ -9433,7 +9504,7 @@ async function syncOne(c, opts) {
     changes.push({ kind: k.slice(0, k.indexOf(":")), id: k.slice(k.indexOf(":") + 1), data: {}, updated: now, deleted: true, _h: null }); }
   const info = JSON.parse(D.info() || "{}");
   let body = { since: st.rev || 0, device, name: devMyName(), app: D.web ? "web" : "phone", ver: info.version || "", kinds: SYNC_KINDS, changes: changes.map(({ _h, ...x }) => x),
-    act: +prefGet("act_at") || 0 }, got = 0, d = {}, kept = 0;
+    act: +prefGet("act_at") || 0 }, got = 0, d = {}, kept = 0, undec = 0;
   const hdr = { Authorization: "Bearer " + c.token, "Content-Type": "application/json" };
   if (c.link && c.link !== c.token) hdr["X-Sync-Link"] = c.link;
   for (let round = 0; round < 20; round++) {
@@ -9477,7 +9548,9 @@ async function syncOne(c, opts) {
       if (e2eSealed(it.data)) {                                       // зашифровано на устройстве
         const kk = ek || anyKey();
         if (!kk) { st.locked = (st.locked || 0) + 1; st.e2eRemote = true; continue; }   // ключа нет — ждём его со своего устройства
-        try { it = Object.assign({}, it, { data: e2eOpen(kk, it.data) }); } catch (x) { console.warn("sync: не расшифровалось", k); continue; }
+        // №1202 (30.11, владелец: «напоминания с компьютера не добавились с обеда»): не расшифровалось — ключ здесь не тот, что
+        // у компьютера. Раньше молча пропускали (обмен «ok», а напоминаний нет) — теперь считаем, в отчёт, и сверяем ключ
+        try { it = Object.assign({}, it, { data: e2eOpen(kk, it.data) }); } catch (x) { undec++; continue; }
       } else if (ek && !it.deleted && e2eSealable(it.kind, it.id, it.data || {})) plainIn = true;   // пришло открытым — перешифруем
       let lk = syncLocKey(st, k), second = false, same = false;
       if (it.kind === "note" && lk === k) {
@@ -9515,6 +9588,12 @@ async function syncOne(c, opts) {
       break;
     }
   }
+  st.undec = undec;
+  if (undec && !c.home && Date.now() - (window._keyMis || 0) > 600000) {   // ключи разошлись: свой — своим, и прошу их ключ (новее — победит)
+    window._keyMis = Date.now();
+    plog("warn", `🔐 с других устройств не расшифровалось записей: ${undec} — ключи шифрования разные; сверяю ключ со своими устройствами`);
+    ownShare(["sync_key"], true).catch(() => { });
+  }
   // полученное запоминаем отпечатком «как оно легло у нас» — иначе следующий обмен отправил бы его обратно как своё
   if (got) { const s2 = syncSnapFor(st); for (const k in st.idx) { const e = st.idx[k]; if (e.h === null && !e.del && !e.skip && k in s2) e.h = syncHash(s2[k]); } }
   if (st.ali) for (const r in st.ali) { const e = st.idx["note:" + r]; if (e && e.del) delete st.ali[r]; }
@@ -9531,7 +9610,10 @@ let NEAR = { near: [], asks: [] };
 function remWatchSet() {
   if (!D.remWatch) return;
   const c = syncChans().find(x => !x.home), st = c && syncStOk(c);
-  const j = c && st && S.sync.on && !S.sync.e2e ? JSON.stringify({ base: c.base, token: c.token, link: c.link && c.link !== c.token ? c.link : "", since: +st.rev || 0, sid: st.sid || "" }) : "";
+  // №1202 (30.11): с шифрованием — и ключ своих устройств (только в своём хранилище приложения): фоновая проверка открывает
+  // напоминания сама, а не ждёт, пока откроют приложение
+  const sk = S.sync.e2e ? syncKeyGet() : null;
+  const j = c && st && S.sync.on && (!S.sync.e2e || sk) ? JSON.stringify(Object.assign({ base: c.base, token: c.token, link: c.link && c.link !== c.token ? c.link : "", since: +st.rev || 0, sid: st.sid || "" }, sk ? { k: sk.k } : {})) : "";
   if (j !== remWatchSet.last) { remWatchSet.last = j; D.remWatch(j); }
 }
 function syncSoon() { if (SANDBOX) return; clearTimeout(syncTimer); syncTimer = setTimeout(() => syncRun(false), 3000); }   // экзамен — без обмена   // несколько правок подряд — один обмен
@@ -9554,7 +9636,8 @@ function widgetCard() {
 function syncCard() {                             // 0.56: синхронизация и подключение устройств — во вкладке «Устройства» (devices.js)
   const c = syncChan(), st = syncStatus, t = st.at ? new Date(st.at) : null;
   return `<p class="hint" style="margin-top:0">${!c ? "Телефон и компьютер — одна Лира: напоминания, заметки, расходы и память общие. Подключается кодом из 6 цифр."
-    : !S.sync.on ? "Синхронизация выключена." : st.ok === false ? "Не синхронизировалось: " + esc(st.error) : t ? `Синхронизировано в ${pad(t.getHours())}:${pad(t.getMinutes())}.` : "Синхронизация включена."}</p>
+    : !S.sync.on ? "Синхронизация выключена." : st.ok === false ? "Не синхронизировалось: " + esc(st.error)
+    : st.e2e && st.e2e.undec ? "Часть записей с других устройств не открывается — ключ шифрования здесь другой. Сверяю ключ сам; не помогло за 10 минут — подключите телефон заново кодом с компьютера («Устройства» → «Подключить ещё устройство»)." : t ? `Синхронизировано в ${pad(t.getHours())}:${pad(t.getMinutes())}.` : "Синхронизация включена."}</p>
     <button class="btn w p" id="sy-open">Устройства и синхронизация</button>`;
 }
 /* №329 (пакет 27.10): «невозможно найти, где создаётся код синхронизации» — кнопка была только в карточке баланса и
@@ -11159,11 +11242,20 @@ $("#typed").addEventListener("paste", (e) => {
   attached.push({ kind: "text", name: "Вставленный текст", text: txt.slice(0, ATT_TEXT), cut: txt.length > ATT_TEXT, pasted: true });
   renderAtts(); $("#typebox").classList.add("on");
 });
-$("#b-att").onclick = () => $("#att-file").click();
-$("#att-file").onchange = async (e) => {
+// 📎 — «Сфотографировать» или «Фото или файл», как в мессенджерах (владелец 01.12)
+const attMenu = (on) => { $("#att-menu").hidden = !on; $("#b-att").setAttribute("aria-expanded", String(!!on)); };
+$("#b-att").onclick = (e) => { e.stopPropagation(); attMenu($("#att-menu").hidden); };
+$("#att-menu").onclick = (e) => {
+  const b = e.target.closest("button[data-a]"); if (!b) return;
+  e.stopPropagation(); attMenu(false); $(b.dataset.a === "cam" ? "#att-cam" : "#att-file").click();
+};
+document.addEventListener("click", (e) => { if (!$("#att-menu").hidden && !e.target.closest("#att-menu")) attMenu(false); });
+const attTake = async (e) => {
   for (const f of Array.from(e.target.files || [])) await addAttach(f);
   e.target.value = ""; renderAtts(); $("#typebox").classList.add("on");
 };
+$("#att-file").onchange = attTake;
+$("#att-cam").onchange = attTake;
 const sendTyped = () => {
   const t = $("#typed").value.trim(); if (!t && !attached.length) return;
   fsMark("type");
@@ -11316,10 +11408,10 @@ function clPeople(d) {
    отключили) здесь — уходит конвертом на свои устройства (cloud.php ?p=/close/self), зашифрованным их ключами, как
    сообщения «Близких»; там берётся, если поменяли позже (at). Компьютер делает то же (core/close.py own_send). */
 function homeSet(tok) { S.home.token = tok; S.home.at = Date.now(); homeInfo = null; saveS(); ownShare().catch(e => plog("info", "умный дом на свои устройства: " + e.message)); }
-async function ownShare(want) {
+async function ownShare(want, force) {   // force (№1202): попросить ключ, даже если свой есть, — ключи разошлись
   const at = D.web ? 0 : +S.home.at || (S.home.token ? 1 : 0);      // подключили до 0.6.10 — «давно»: свежее с компьютера важнее
   const sk = syncKeyGet();                                          // ключ шифрования синхронизации — тоже только своим
-  const wants = (Array.isArray(want) ? want : want ? ["home"] : []).filter(w => !(w === "home" && at) && !(w === "sync_key" && sk));
+  const wants = (Array.isArray(want) ? want : want ? ["home"] : []).filter(w => !(w === "home" && at) && !(w === "sync_key" && sk && !force));
   if (!syncCred() || !DC() || (!at && !sk && !wants.length && !+(S.ha || {}).at)) return false;
   const k = clKeys(); if (!clLoad().me.pid || Date.now() - (CLS.hello || 0) > 600000) await clHello();
   const t = {}; ((CLS.me || {}).devs || []).forEach(d => { if (d.pub && d.dev && d.dev !== k.dev) t[d.dev] = DC().b64d(d.pub); });

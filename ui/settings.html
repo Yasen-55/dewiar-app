@@ -93,7 +93,7 @@
   <button data-p="kids" class="nmode" title="Режим «Для ребёнка»: Лира на этом компьютере становится другом ребёнка — безопасные темы, время и отчёт вам" data-i18n="nav.kids" data-i18n-title="nav.kids.tip">Для ребёнка</button>
   <button data-p="senior" class="nmode" title="Режим «Для старших»: крупно и просто, лекарства, «всё хорошо» близким, защита от мошенников" data-i18n="nav.senior" data-i18n-title="nav.senior.tip">Для старших</button>
   <div class="ng" data-fold-k="Работа" data-i18n="nav.g.work">Работа</div>
-  <button data-p="team" title="Поручения сотрудникам: берут, делают с фото, переносят с причиной" hidden data-i18n="nav.team" data-i18n-title="nav.team.tip">Поручения<i class="ndot" id="team-dot"></i></button>
+  <button data-p="team" title="Компания: сотрудники и поручения, клиенты, чат на сайт и бот, общий баланс" hidden data-i18n="nav.team" data-i18n-title="nav.team.tip">Компания<i class="ndot" id="team-dot"></i></button>
   <button data-p="clients" title="Клиенты: кто это, о чём договорились, следующий шаг" hidden data-i18n="nav.clients" data-i18n-title="nav.clients.tip">Клиенты<i class="ndot" id="cr-dot"></i></button>
   <button data-p="mailing" title="Рассылка: каждому своё письмо с вашей почты — клиентам, сотрудникам или по списку" hidden data-i18n="nav.mailing" data-i18n-title="nav.mailing.tip">Рассылка</button>
   <button data-p="sites" title="Сайты: Лира делает и переделывает сайт одной фразой, публикация на имя.dewiar.pro, аналитика и заявки" data-i18n="nav.sites" data-i18n-title="nav.sites.tip">Сайты</button>
@@ -419,7 +419,8 @@
       <div class="bp-main">
         <div class="co-card bp-try">
           <h3>Проверить ответ</h3>
-          <p class="co-tip">Так бот ответит незнакомому человеку: характер, «О чём бот» и знания — без вашей памяти.</p>
+          <!-- №1179 (29.11): «в „Проверить ответ“ не учитывает поправки из заметок» — так задумано (заметки боту не видны), подсказка говорит, куда писать поправки -->
+          <p class="co-tip">Так бот ответит незнакомому человеку: характер, «О чём бот» и знания — без вашей памяти и заметок. Поправки для бота пишите в «О чём бот» или в его знания.</p>
           <div class="bp-chat" id="bp-chat"><div class="bp-empty">Спросите, как спросил бы посетитель.</div></div>
           <div class="bp-ask"><input type="text" id="bp-q" maxlength="500" placeholder="Например: какие у вас есть зелёные чаи?"><button class="btn primary" id="bp-send">Спросить</button></div>
         </div>
@@ -496,9 +497,8 @@
   </section>
   <section id="p-pay" class="wide">
     <div class="py-title"><div><h1>Платежи</h1>
-      <p class="lead">Обязательные оплаты: что, когда и сколько — с реквизитами, показаниями и квитанциями. Голосом:
-        «Лира, оплатил газ 47,84, показания 28135», «что у меня не оплачено?» Траты на каждый день («купил кофе за 8») —
-        в <button class="linkbtn" type="button" data-goto="calendar" data-ct="money">«Календарь» → «Деньги»</button>.</p></div>
+      <p class="lead">Обязательные оплаты с реквизитами, показаниями и квитанциями — и траты месяца, всё на одной странице.
+        Голосом: «Лира, оплатил газ 47,84, показания 28135», «купил продукты за 25», «сколько я потратил за неделю?»</p></div>
       <div class="py-act"><button class="btn" id="py-imp">Перенести из органайзера</button><button class="btn primary" id="py-add">Новый платёж</button></div></div>
     <div class="py-tabs" id="py-tabs" role="tablist"><button role="tab" data-t="month" class="on">Этот месяц</button><button role="tab" data-t="year">Год</button><button role="tab" data-t="stats">Аналитика</button></div>
     <div id="py-body"></div>
@@ -898,6 +898,7 @@
     <div class="mm-top">
       <div class="mm-now idle" id="mm-now">
         <canvas class="mm-vis" id="mm-vis" aria-hidden="true"></canvas>
+        <button class="mm-holo-tg" id="mm-holo-tg" type="button" aria-pressed="true" title="В начале песни — образ из частиц по названию и жанру">✦ Образы</button>
         <div class="mm-cover" id="mm-cover">♪</div>
         <div class="mm-np"><div id="mm-np"></div>
           <div class="mm-time" id="mm-time" hidden><span id="mm-t0">0:00</span>
@@ -1244,7 +1245,7 @@
 
   <section id="p-team" class="wide">
     <div class="tm-top">
-      <div><h1 id="tm-h">Поручения</h1><p class="lead" id="tm-sub">Поручения сотрудникам: берут, делают с фото, переносят с причиной.</p></div>
+      <div><h1 id="tm-h">Компания</h1><p class="lead" id="tm-sub">Сотрудники и поручения, клиенты, чат на сайт и бот, общий баланс — всё для руководителя в одном месте.</p></div>
       <button class="btn primary" id="tm-new" hidden>Поручить</button>
     </div>
     <div class="stabs" id="tm-tabs" hidden>
@@ -1253,6 +1254,7 @@
       <button data-t="how">Как это работает</button>
     </div>
     <div class="tm-co" id="tm-co" hidden></div>  <!-- «Компания»: баланс и сотрудники — у руководителя (ui/studio/company.js) -->
+    <div class="co-biz" id="co-biz" hidden></div>  <!-- «Наборы для бизнеса»: плагины с business (company.js coBiz) -->
     <div id="tm-setup" class="tm-setup" hidden>
       <div class="tm-scard">
         <h2>Как сотрудники получат поручения</h2>
@@ -1532,7 +1534,7 @@
         <p class="lead">Договоры, инструкции, конспекты, книги. Спросите голосом или текстом — Лира найдёт нужное место, ответит своими
           словами и покажет, из какого файла это взято.</p>
         <div class="dc-acts">
-          <label class="btn primary" tabindex="0">Добавить файлы…<input type="file" id="kn-file" multiple accept=".pdf,.docx,.odt,.xlsx,.xlsm,.ods,.pptx,.txt,.md,.html,.htm,.csv,.epub,.fb2,.rtf" hidden></label>
+          <label class="btn primary" tabindex="0">Добавить файлы…<input type="file" id="kn-file" multiple accept=".pdf,.docx,.doc,.odt,.xlsx,.xlsm,.ods,.pptx,.txt,.md,.html,.htm,.csv,.epub,.fb2,.rtf" hidden></label>
           <button class="btn" id="kn-fadd" type="button">Подключить папку…</button>
         </div>
         <p class="dc-stat" id="dc-stat"></p>
@@ -1562,7 +1564,7 @@
       </div>
       <ul class="ld-devs" id="ld-devs" aria-label="Ваши устройства"></ul>
       <label class="ld-drop" id="ld-drop" tabindex="0">
-        <input type="file" id="ld-file" multiple hidden accept=".pdf,.docx,.odt,.xlsx,.pptx,.txt,.md,.csv,.html,.htm,.jpg,.jpeg,.png,.webp">
+        <input type="file" id="ld-file" multiple hidden accept=".pdf,.docx,.doc,.odt,.xlsx,.pptx,.txt,.md,.csv,.html,.htm,.jpg,.jpeg,.png,.webp">
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 16V6m-4 4 4-4 4 4M5 15v2a3 3 0 0 0 3 3h8a3 3 0 0 0 3-3v-2"/></svg>
         <b>Перетащите файлы сюда</b><span>или нажмите, чтобы выбрать, или Ctrl+V</span>
         <small>PDF, Word, Excel, PowerPoint, текст, картинки · до 25 МБ</small>
@@ -1784,7 +1786,7 @@
         <div class="dh"><svg viewBox="0 0 24 24"><rect x="6" y="2.5" width="12" height="19" rx="2.5"/><path d="M11 18.5h2"/></svg><h3>Телефон</h3><span class="dws run">Android</span></div>
         <div style="display:flex;gap:16px;align-items:center">
           <div class="dw-qr" id="dw-qr"></div>
-          <ol class="dw-steps" style="margin:0 0 0 18px"><li>Наведите камеру телефона на код — скачается Dewiar.</li><li>В приложении: Настройки → «Мозг» → «Аккаунт dewiar.pro» — тот же логин.</li><li>Всё: модели, Знания и заряд — общие.</li></ol>
+          <ol class="dw-steps" style="margin:0 0 0 18px"><li>Наведите камеру телефона на код — скачается Dewiar. Или найдите Dewiar в RuStore.</li><li>В приложении: Настройки → «Мозг» → «Аккаунт dewiar.pro» — тот же логин.</li><li>Всё: модели, Знания и заряд — общие.</li></ol>
         </div>
       </div>
       <div class="dwc" id="dwc-ref">
@@ -2017,7 +2019,8 @@
     <div class="prof on" id="ph-box" style="padding:16px 18px;margin-bottom:22px">
       <h3 style="font-size:15px;margin-bottom:6px">Dewiar на телефоне (Android)</h3>
       <p class="hint" style="margin-bottom:12px">Тот же ассистент в кармане: разговор голосом, напоминания и будильники, звонки, умный дом.
-        Наведите камеру телефона на первый код — скачается приложение. Потом на второй — оно возьмёт настройки этого компьютера.</p>
+        Наведите камеру телефона на первый код — скачается приложение (или найдите Dewiar в RuStore). Потом на второй — оно
+        возьмёт настройки этого компьютера.</p>
       <div class="ph-qrs">
         <div class="ph-q"><div id="ph-qr1" class="qr"></div><b>1. Установить</b><span>скачать Dewiar.apk</span></div>
         <div class="ph-q"><div id="ph-qr2" class="qr ph-hide"><button class="btn" id="ph-show">Показать код</button></div><b>2. Перенести настройки</b><span>мозг, слух, голос, умный дом</span></div>
@@ -2167,13 +2170,11 @@
       <div class="cc-co" id="cc-co" hidden><span id="cc-co-t"></span><button class="btn small" id="cc-co-go" type="button"></button></div>
       <details class="cc-join" id="cc-join" hidden><summary>Компания: код от руководителя или своя</summary>
         <div class="cc-join-f"><input type="text" id="cc-join-code" placeholder="XXXX-XXXX" maxlength="9" autocomplete="off" spellcheck="false" aria-label="Код компании"><button class="btn small primary" id="cc-join-go" type="button">Войти в компанию</button></div>
-        <p class="hint">Код даёт руководитель: «Поручения» → «Компания». Ответы Лиры будет оплачивать компания, ваш баланс сохранится.</p><p class="res" id="cc-join-res"></p>
-        <div class="cc-new">  <!-- руководитель заводит компанию сам (company_self_create) -->
-          <b>Вы руководитель? Создайте компанию</b>
-          <p class="hint">Общий баланс и места: сотрудники получают поручения в приложении, их ответы Лиры оплачивает компания, вы видите расход каждого. Консультант для сайта и Telegram отвечает клиентам, заявки уходят поручением.</p>
-          <div class="cc-join-f"><input type="text" id="cc-new-name" placeholder="Название, например «Электро Плюс»" maxlength="80" aria-label="Название компании"><button class="btn small" id="cc-new-go" type="button">Создать компанию</button></div>
-          <label class="chk cc-new-mv" id="cc-new-mvl"><input type="checkbox" id="cc-new-mv" checked><span>Перенести мой баланс на счёт компании</span></label>
-          <p class="res" id="cc-new-res"></p>
+        <p class="hint">Код даёт руководитель: «Компания» → «Пригласить сотрудника». Ответы Лиры будет оплачивать компания, ваш баланс сохранится.</p><p class="res" id="cc-join-res"></p>
+        <div class="cc-new">  <!-- 30.11: компанию руководитель создаёт в разделе «Компания» (company.js coLaunch), не здесь -->
+          <b>Вы руководитель?</b>
+          <p class="hint">Компания создаётся в разделе «Компания»: там же сотрудники, поручения, клиенты и общий баланс.</p>
+          <button class="btn small" id="cc-new-open" type="button">Открыть «Компанию»</button>
         </div></details>
       <p class="res" id="cc-pair-res" style="margin:6px 0 0"></p>
       <div class="cc-pay" id="cc-pay" style="display:none">
@@ -3033,6 +3034,7 @@
 <script src="studio/refs.js"></script>
 <script src="studio/notes.js"></script>
 <script src="studio/pay.js"></script>
+<script src="assets/holo.js"></script>
 <script src="studio/mymusic.js"></script>
 <script src="studio/kids.js"></script>
 <script src="studio/family.js"></script>

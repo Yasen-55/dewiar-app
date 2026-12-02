@@ -88,6 +88,7 @@ CTX_RX = re.compile(r"context (?:size|length|window)[^.]{0,40}(?:exceed|too)|exc
                     r"превыш\w* (?:размер|длин)\w* контекст|не хватило окна контекста", re.I)
 # деньги на ключе сервиса кончились — повтор через 5 минут не поможет (пакет 30.10: дело по расписанию — 16 неудач за день)
 NO_MONEY_TEXT = "на ключе нет оплаченного пакета или закончились деньги — пополните баланс у сервиса"
+BAD_KEY_TEXT = "сервер отклонил ключ доступа (проверьте API-ключ)"
 # Сбой 04.11 (27 раз, 8 компьютеров): «пополните баланс у сервиса» — у какого и где? Название и страница пополнения по адресу
 # сервиса, и выход без своего ключа — облако Dewiar
 TOPUP_PAGES = (("openrouter.ai", "OpenRouter", "https://openrouter.ai/settings/credits"),
@@ -319,7 +320,7 @@ def _humanize(e, base_url, model=""):
             # («Ключ Dewiar приостановлен…», «Пробный разговор выключен…») — её и показываем, а не общий совет про API-ключ
             if re.search(r"[а-яё]{4}", msg, re.I):
                 return msg.strip().rstrip(".")
-            return "сервер отклонил ключ доступа (проверьте API-ключ)"
+            return BAD_KEY_TEXT
         if code == 404:
             return "не найдено: проверьте адрес (обычно оканчивается на /v1) и имя модели"
         if CTX_RX.search(body) or CTX_RX.search(msg):
@@ -517,6 +518,45 @@ def context_window(p, model=None, timeout=3):
     return n
 
 
+_diag_cache = {}
+
+
+def ollama_diag(base, model, timeout=2.5):
+    """Почему своя модель в Ollama отвечает так долго -> короткая причина для человека или "" (не Ollama, не узнать,
+    модель целиком в видеокарте). 30.11 (владелец: знакомый с Ollama несколько дней видел «Думаю… Модель отвечает
+    долго — 90 с» и решил, что Лира сырая, — а модель у него считал процессор): /api/ps говорит, загружена ли модель
+    и сколько её в видеокарте (size_vram из size). Помним 60 с на (адрес, модель)."""
+    key = (str(base or ""), str(model or ""))
+    hit = _diag_cache.get(key)
+    if hit and time.monotonic() - hit[1] < 60:
+        return hit[0]
+    out = ""
+    try:
+        r = httpx.get(_root(base) + "/api/ps", timeout=timeout)
+        ms = r.json().get("models") if r.status_code == 200 else None
+        if isinstance(ms, list):
+            name = str(model or "")
+            m = next((x for x in ms if name and name in (x.get("name"), x.get("model"))), None)
+            if m is None and name and ":" not in name:
+                m = next((x for x in ms if str(x.get("name") or "").startswith(name + ":")), None)
+            if m is None:
+                out = (f"Ollama ещё загружает модель «{name}» в память. Первый раз это минута-две; если так при каждом "
+                       "вопросе — памяти не хватает и Ollama выгружает модель: возьмите модель поменьше.")
+            else:
+                size, vram = float(m.get("size") or 0), float(m.get("size_vram") or 0)
+                gb = lambda v: f"{v / 1073741824:.1f}".replace(".", ",").replace(",0", "")   # noqa: E731
+                if size > 0 and vram <= 0:
+                    out = (f"Модель «{name}» ({gb(size)} ГБ) считает процессор — видеокарта не используется, поэтому ответ "
+                           "идёт минутами. Быстрее — модель поменьше (до 4 ГБ) или облако Dewiar в «Мозге».")
+                elif size > 0 and vram < size * 0.9:
+                    out = (f"Модель «{name}» не помещается в видеокарту: там {gb(vram)} из {gb(size)} ГБ, остальное считает "
+                           "процессор — в разы медленнее. Возьмите модель поменьше или облако Dewiar в «Мозге».")
+    except Exception:  # noqa: BLE001 — не Ollama или не ответила — молчим, останется общая подсказка
+        out = ""
+    _diag_cache[key] = (out, time.monotonic())
+    return out
+
+
 def est_tokens(text):
     """Грубо, с запасом: сколько токенов займёт текст (русский — около 3 знаков на токен у Qwen/Llama)."""
     return len(text or "") // 3 + 1
@@ -553,6 +593,27 @@ def list_models(p, timeout=6):
         raise
     except Exception as e:  # noqa: BLE001
         raise LLMError(_humanize(e, base)) from e
+
+
+_OLLAMA_CTX = {}      # адрес -> окно, которое уже просили (растёт, не прыгает: смена окна у Ollama — перезагрузка модели)
+_OLLAMA_NOCTX = set() # адреса, где большое окно не влезло в память — окно выбирает сама Ollama, как раньше
+
+
+def _ollama_ctx(base, p, system, messages, tools, max_tokens):
+    """Окно контекста для родного API Ollama (пакет 29.11, №1183: qwen3.5:4b в Ollama, подсказка 21–25 тыс. токенов).
+    Ollama по умолчанию даёт модели 4096 (новые — 8192) токенов и молча отрезает начало — а в начале правила и описания
+    действий: модель отвечала невпопад, без ошибки. Просим окно под настоящий размер запроса — ступенями 16/24/32 тыс., только
+    вверх (иначе Ollama перезагружает модель на каждом ходу). Своё число — "num_ctx" в профиле."""
+    if p.get("num_ctx"):
+        return int(p["num_ctx"])
+    if base in _OLLAMA_NOCTX:
+        return None
+    size = len(system or "") + len(json.dumps(messages, ensure_ascii=False)) + len(json.dumps(tools or [], ensure_ascii=False))
+    need = int(size / 3.2 * 1.1) + int(max_tokens or 2048)          # ~3,2 знака на токен у русского текста
+    ctx = next((c for c in (16384, 24576, 32768) if c >= need), 32768)
+    ctx = max(ctx, _OLLAMA_CTX.get(base, 0))
+    _OLLAMA_CTX[base] = ctx
+    return ctx
 
 
 def _ctx_retry(p, system, messages, cancel, tools, _retry, e):
@@ -795,6 +856,36 @@ def _gz_send(p, url, body):
 
 _PRE_ON = set()                      # 1.0.94: хосты облака, которые умеют «только новое» (X-Dewiar-Pre-On)
 _PRE_KNOWN = set()                   # (хост, отпечаток) — начало запроса уже лежит на сайте
+_PRE_V2 = set()                      # 1.1.3: хосты, которые хранят правила и каждое действие отдельно (X-Dewiar-Pre-On: 2)
+_PRE_PIECES = set()                  # (хост, отпечаток куска) — кусок (правила или одно действие) уже лежит на сайте
+
+
+def _pre_h(x):
+    import hashlib
+    raw = x if isinstance(x, str) else json.dumps(x, ensure_ascii=False, sort_keys=True)
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:32]
+
+
+def _pre_pack2(host, msgs, body, full=False):
+    """«Голос без пауз», 1.1.3 — «только новое» по кусочкам (владелец 29.11: «давай сделаем всё, что можно»). В 1.0.94
+    отпечаток был один на правила и весь набор действий, а набор от вопроса к вопросу разный (toolbox.specs по тексту,
+    «чистый разговор») — «только новым» уходило 7 запросов из 17. Теперь сайт хранит правила и КАЖДОЕ действие отдельно:
+    шлём отпечатки по порядку (dewiar_pre2) и лишь те куски, которых сайт ещё не видел (dewiar_pre2_put). Почти любой
+    набор собирается из уже присланного — запрос 3–5 КБ вместо 20+. -> (тело, отпечатки кусков, "use" | "part" | "put")."""
+    tools = body.get("tools") or []
+    hs = _pre_h(msgs[0]["content"])
+    ht = [_pre_h(t) for t in tools]
+    put = {}
+    for h, piece in [(hs, msgs[0]["content"])] + list(zip(ht, tools)):
+        if full or (host, h) not in _PRE_PIECES:
+            put[h] = piece
+    out = {k: v for k, v in body.items() if k != "tools"}
+    out["messages"] = msgs[1:]
+    out["dewiar_pre2"] = {"s": hs, "t": ht}
+    if put:
+        out["dewiar_pre2_put"] = put
+    mode = "use" if not put else ("put" if len(put) == len(ht) + 1 else "part")
+    return out, [hs] + ht, mode
 
 
 def _pre_pack(p, url, body):
@@ -808,6 +899,8 @@ def _pre_pack(p, url, body):
     if not p.get("cloud") or p.get("pre") is False or os.environ.get("DEWIAR_NO_PRE") or host not in _PRE_ON \
             or not msgs or msgs[0].get("role") != "system" or not isinstance(msgs[0].get("content"), str):
         return body, "", ""
+    if host in _PRE_V2:
+        return _pre_pack2(host, msgs, body, full=bool(p.get("_pre_full")))
     import hashlib
     h = hashlib.sha256(json.dumps({"s": msgs[0]["content"], "t": body.get("tools") or []}, ensure_ascii=False,
                                   sort_keys=True).encode("utf-8")).hexdigest()[:32]
@@ -833,6 +926,39 @@ def _well_formed(o):
         return {k: _well_formed(v) for k, v in o.items()}
     return o
 
+
+
+def envelope_error(raw):
+    """№1215 (30.11, «произвольный провайдер… взаимодействия с моделью не происходит»): часть сервисов на ошибку отвечает
+    кодом 200 и своим конвертом — {"code": 422, "msg": "The model is not supported", "data": null} или {"error": {...}} без
+    choices. Мы считали это «пустым ответом» и повторяли до шести раз, а человек видел «ответ без текста». Теперь — их
+    собственные слова. -> текст ошибки или ""."""
+    t = str(raw or "").strip()
+    if not t.startswith("{"):
+        return ""
+    try:
+        d = json.loads(t.split("\n", 1)[0] if t.count("{") and not t.endswith("}") else t)
+    except ValueError:
+        try:
+            d = json.loads(t[:t.rfind("}") + 1])
+        except ValueError:
+            return ""
+    if not isinstance(d, dict) or d.get("choices") or d.get("message") and isinstance(d.get("message"), dict):
+        return ""
+    e = d.get("error")
+    if isinstance(e, dict):
+        msg = e.get("message") or e.get("msg") or ""
+    elif isinstance(e, str):
+        msg = e
+    else:
+        try:
+            code = int(d.get("code") or d.get("status") or 0)
+        except (TypeError, ValueError):
+            code = 0
+        msg = (d.get("msg") or d.get("message") or "") if code >= 400 else ""
+        if msg and code:
+            msg = f"{msg} (код {code})"
+    return str(msg or "").strip()[:200]
 
 def stream_events(p, system, messages, cancel=None, tools=None, _retry=0):
     """Поток событий: ("text", кусок) и в конце, если модель решила действовать,
@@ -884,6 +1010,9 @@ def stream_events(p, system, messages, cancel=None, tools=None, _retry=0):
             url = _root(base) + "/api/chat"
             body = {"model": model, "stream": True, "messages": with_tail(p, _to_ollama([{"role": "system", "content": system}] + messages), p.get("_tail")),
                     "options": {"num_predict": max_tokens, "temperature": prof_temp(p)}}
+            nctx = _ollama_ctx(base, p, system, messages, tools, max_tokens)
+            if nctx:
+                body["options"]["num_ctx"] = nctx
             if no_think:
                 body["think"] = False
             if tools:
@@ -944,13 +1073,26 @@ def stream_events(p, system, messages, cancel=None, tools=None, _retry=0):
         with _stream_retry("POST", url, **send, headers=hdrs, timeout=timeout) as r:
             if p.get("cloud") and r.headers.get("x-dewiar-pre-on"):
                 _PRE_ON.add(_host_of(url))
-            if pre_h and r.headers.get("x-dewiar-pre") == pre_h:
+                if re.match(r"\s*([2-9]|\d{2,})", r.headers.get("x-dewiar-pre-on", "")):
+                    _PRE_V2.add(_host_of(url))             # 1.1.3: сайт хранит куски — со следующего запроса по кусочкам
+            if isinstance(pre_h, list):
+                if r.headers.get("x-dewiar-pre2") == "ok":
+                    _PRE_PIECES.update((_host_of(url), h) for h in pre_h)
+            elif pre_h and r.headers.get("x-dewiar-pre") == pre_h:
                 _PRE_KNOWN.add((_host_of(url), pre_h))
             if r.status_code >= 400:
                 r.read()
                 err = r.text.lower()
-                if pre_mode == "use" and r.status_code == 409 and "pre_unknown" in err:
-                    _PRE_KNOWN.discard((_host_of(url), pre_h))   # сайт начала не помнит (стёр, другой сервер) — целиком
+                if native and not p.get("num_ctx") and base not in _OLLAMA_NOCTX and re.search(r"memory|памят|out of mem|cuda", err):
+                    _OLLAMA_NOCTX.add(base)                      # большое окно не влезло — как раньше, окно по умолчанию Ollama
+                    log.info("Ollama: окну %s не хватило памяти — повторяю с окном по умолчанию", _OLLAMA_CTX.get(base))
+                    yield from stream_events(p, system, messages, cancel, tools, _retry)
+                    return
+                if pre_mode in ("use", "part") and r.status_code == 409 and "pre_unknown" in err:
+                    if isinstance(pre_h, list):                  # сайт какого-то куска не помнит — все куски заново
+                        _PRE_PIECES.difference_update((_host_of(url), h) for h in pre_h)
+                    else:
+                        _PRE_KNOWN.discard((_host_of(url), pre_h))   # сайт начала не помнит (стёр, другой сервер) — целиком
                     log.info("Облако не помнит начало запроса — шлю целиком")
                     yield from stream_events(dict(p, _pre_full=True), system, messages, cancel, tools, _retry)
                     return
@@ -1057,6 +1199,11 @@ def stream_events(p, system, messages, cancel=None, tools=None, _retry=0):
             if st is not None:
                 st["phase"] = "stream"                           # сервер ответил — дальше ждём слов модели
                 st.setdefault("t_hdr", time.monotonic())         # 21.11: заголовки ответа пришли (сеть, сайт)
+                try:                                             # 30.11: сколько из этого сайт был внутри PHP (power.php chat_once)
+                    if r.headers.get("x-dewiar-php") is not None:
+                        st.setdefault("php", round(int(r.headers.get("x-dewiar-php")) / 1000, 2))
+                except (TypeError, ValueError):
+                    pass
             for line in _stream_lines(r, col):
                 if cancel is not None and cancel.is_set():
                     return
@@ -1132,6 +1279,13 @@ def stream_events(p, system, messages, cancel=None, tools=None, _retry=0):
         if (got_text and _retry == 0 and col.finish in ("length", "max_tokens") and not p.get("_bg")
                 and not (cancel is not None and cancel.is_set())):
             told = "".join(_said)
+            # владелец 01.12 (снимок: «С возвращением» — «Привет, Миша. Скоро обед, не забудь взять карту. С возвращением,
+            # Миша. Через сорок минут обед, не забудь взять карту с собой»): лимит съели размышления, а короткий ответ уже
+            # сказан целиком; переспрос «целиком» модель написала другими словами — и человек услышал одно и то же дважды
+            # (и модель работала дважды). Сказано законченной фразой и без обрезанного действия — так и оставляем
+            if not col.calls and len(told.strip()) < 120 and re.search(r"[а-яёa-z]{4,}[.!?…]+[»)]?\s*$", told.strip(), re.I):
+                log.info("✂ Лимит длины на %d знаках, но ответ закончен — не переспрашиваю", len(told))
+                return
             if col.calls or len(told.strip()) < 120:
                 # №1044 (владелец 24.11, итог дня: «по два раза рассказывает одно и то же»): оборвалось на 27-м знаке —
                 # лимит съел вызов действия (или размышления), а не длинный ответ. «Продолжи» без действий начинало ответ
@@ -1152,6 +1306,15 @@ def stream_events(p, system, messages, cancel=None, tools=None, _retry=0):
         if not got_text and not (cancel is not None and cancel.is_set()):
             log.warning("Пустой ответ: модель %s, формат %s, причина %s, размышлений %d симв., начало ответа: %r",
                         model, col.fmt or "?", col.finish or "?", col.reasoning, col.raw_head[:300])
+            env = envelope_error(col.raw_head)
+            if env:                                      # №1215: сервис ответил «200», а внутри — своя ошибка; повторы не помогут
+                raise LLMError(f"сервис ответил: «{env}» — " + ("эту модель он так не обслуживает, выберите в «Мозге» другую"
+                               if re.search(r"model|модел", env, re.I) else "проверьте ключ и модель в «Мозге»"))
+            if col.finish == "content_filter":
+                # №1245 (01.12): GigaChat на тему человека («СВО, контрразведка») отвечает finish_reason=content_filter —
+                # это отказ поставщика, а не сбой: три повтора давали те же три отказа. Сразу и словами человека
+                raise LLMError(f"модель «{model}» отказалась отвечать — сработал фильтр тем её поставщика (content_filter); "
+                               "такие вопросы задавайте другому мозгу, например облаку Dewiar")
             if _retry == 0 and (col.reasoning or col.finish in ("length", "max_tokens")):
                 log.info("Модель ушла в размышления — повторяю без них и с лимитом %d", max(4 * max_tokens, 4096))
                 yield from stream_events(dict(p, max_tokens=max(4 * max_tokens, 4096)), system, messages, cancel,

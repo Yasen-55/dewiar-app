@@ -248,6 +248,7 @@
   #yn button { flex: 1; padding: 7px 0; border-radius: 12px; border: 0; background: rgba(255,255,255,.1); color: var(--ink); font: inherit; cursor: pointer; }
   #yn button.yes { background: var(--brand); color: #fff; font-weight: 600; }
   #note { text-align: center; font-size: 12.5px; line-height: 1.4; color: var(--muted); padding: 0 6px; cursor: default; }
+  #note.keep { cursor: pointer; } #note.keep:hover { color: var(--ink, #fff); }   /* «Сообщения Лиры»: строка есть и в «Чате» */
   #note:empty, #cap.show ~ #note { display: none; }
   #note { white-space: pre-line; }
   /* первая загрузка: что готовится (status.loading) — полоска под строкой; доля неизвестна — бегущий отрезок */
@@ -619,8 +620,11 @@
   #b-upd.has::after { content: ""; position: absolute; top: 4px; right: 4px; width: 6px; height: 6px; border-radius: 50%; background: #ff6f9c; box-shadow: 0 0 0 2px rgba(0,0,0,.15); }
   #b-upd.busy svg { animation: updSpin 1.1s linear infinite; } @keyframes updSpin { to { transform: rotate(360deg); } }
   @media (prefers-reduced-motion: reduce) { #b-upd.busy svg { animation: none; } }                                  /* блокнот открыт — кнопка видна и подсвечена */
-  #b-pad.on, #b-play.on { color: var(--accent, #8B8CF7); background: rgba(139,140,247,.14); }
-  body.light #b-pad.on, body.light #b-play.on { color: var(--accent, #4f6cf0); background: rgba(79,108,240,.12); }
+  /* 30.11 (владелец: «синий — цвет ссылок, приелся; на „Вижн“ сливается с фоном»): открыто — цветом значков нижней
+     панели и спокойной подложкой, а не акцентом */
+  #b-pad.on, #b-play.on { color: var(--ink, #eef1f8); background: rgba(255,255,255,.14); box-shadow: inset 0 0 0 1px rgba(255,255,255,.10); }
+  body.light #b-pad.on, body.light #b-play.on { color: var(--ink, #1d2433); background: rgba(20,30,50,.08); box-shadow: inset 0 0 0 1px rgba(20,30,50,.06); }
+  #b-pad svg { transform: translate(-1px, -1px); }   /* владелец 30.11: в круге значок казался на пиксель правее и ниже */
   #b-play[hidden] { display: none; }
   body.mini #corner, body.mini #corner-l { display: none; }
 
@@ -1493,7 +1497,7 @@ core.on("hello", d => {
   step(() => applyLook(d.settings.ui));
   step(() => { pultOn = ((d.settings.ui || {}).pult_on) !== false; featuresSet(d.settings.features); });
   step(() => setLocal(d.settings.privacy && d.settings.privacy.local_only));
-  step(() => { $("b-mic").classList.toggle("on", muted); setTextOnly(d.settings.tts && d.settings.tts.text_only); });
+  step(() => { micBtn(muted); setTextOnly(d.settings.tts && d.settings.tts.text_only); });
   step(() => { setRadio(d.radio); setState(d.state); note(d.status); });
   if (!d.settings.llm.active && (d.settings.ui || {}).intro !== "") { showCap("", d.settings.llm.trial === false ? "Чтобы я могла отвечать, меня нужно один раз подключить — без регистрации, на старте подарок: студия → «Мозг» → «Подключить мозг Dewiar»."
     : "Спросите меня что-нибудь — отвечу и без настройки, пока коротко. Напоминания, поиск и дела — после подключения мозга (на старте подарок): студия → «Мозг» → «Подключить мозг Dewiar».", true); }
@@ -1563,7 +1567,7 @@ core.on("hello", d => {
 .on("sleep", () => { showCap(null, window.t("hud.st.sleep"), false); hideCapLater(2500); })
 .on("interrupted", () => hideCapLater(1500))
 .on("status", e => note(e.status))
-.on("muted", e => { muted = !!e.on; $("b-mic").classList.toggle("on", muted); $("b-mic").title = muted ? window.t("hud.mic_on") : window.t("hud.mic_off"); })
+.on("muted", e => { muted = !!e.on; micBtn(muted); })
 .on("calib", e => {
   if (e.step === "listen") showCap("", `Скажите «${e.name}» — 1 из ${e.need}`);
   if (e.step === "sample") showCap("", e.n < e.need ? `Ещё раз «${e.name}» — ${e.n + 1} из ${e.need}` : "Запоминаю…");
@@ -1673,13 +1677,31 @@ setInterval(() => {
   core.call("ping").then(r => {
     pingAt = 0;
     const think = (state === "thinking") ? Math.round((Date.now() - stateSince) / 1000) : 0;
-    if (think > 40) health(`Модель отвечает долго — ${think} с.`, false, false, false, true);
+    // 30.11 (владелец: знакомый с Ollama видел только «Модель отвечает долго — 90 с» и решил, что Лира сырая): строка ядра
+    // «чего ждём и что сделать» (wait_hint, с причиной от Ollama) пряталась под карточкой вопроса (#cap.show ~ #note) —
+    // её и показываем здесь, «Стоп» — кнопкой рядом
+    if (think > 40) { health(waitNote || `Модель отвечает долго — ${think} с.`, false, false, false, true); if (ownSlow) cloudBtn(); }
     else if (r && r.oldest > 25) health(`Занят: ${CMD_RU[r.cmd] || r.cmd} — ${Math.round(r.oldest)} с`);
+    else if (Date.now() < cmpUntil) health(cmpText);
     else if (Date.now() > padFailUntil) health("");
   }).catch(() => { pingAt = 0; });
 }, 5000);
+let cmpUntil = 0, cmpText = "";                          // «облако ответило за N с, своя модель молчала M с» — 40 с на виду
+core.on("cloud_cmp", e => { cmpText = (e && e.text) || ""; cmpUntil = cmpText ? Date.now() + 40000 : 0; if (cmpText) health(cmpText); });
+let ownSlow = false;                                     // своя модель молчит дольше 40 с (ядро: own_slow)
+core.on("own_slow", e => { ownSlow = !!(e && e.on); });
+/* 30.11: «Ответить через Dewiar» — тот же вопрос один раз облаку; после ответа ядро скажет, кто был медленным */
+function cloudBtn() {
+  const el = $("health"); if (el.querySelector("button.cloud")) return;
+  const b = document.createElement("button"); b.className = "stop cloud"; b.type = "button"; b.textContent = "Ответить через Dewiar";
+  b.title = "Этот вопрос — облаку Dewiar, один раз. Своя модель останется выбранной";
+  b.onclick = (ev) => { ev.stopPropagation(); ownSlow = false; core.call("ask_cloud").catch(() => {}); health(""); };
+  el.appendChild(b);
+}
+let waitNote = "";                                       // строка ядра «чего ждём» (llm_hints.wait_hint) — без «Стоп» в конце
 function note(st) {
   if (!st) return;
+  waitNote = /«Стоп» — прервать\.\s*$/.test(st.note || "") ? String(st.note).replace(/\s*«Стоп» — прервать\.\s*$/, "") : "";
   // первая загрузка (status.loading: {этап: {t, f}}): «Готовлюсь: голоса персонажей · 40%» и полоска; ещё этапы — «и ещё N»
   const lds = Object.values(st.loading || {}), ld = lds.find(x => x.f != null && x.f < 1) || lds[0];
   const ldText = ld ? "Готовлюсь: " + ld.t.charAt(0).toLowerCase() + ld.t.slice(1) + (ld.f != null && ld.f < 1 ? ` · ${Math.round(ld.f * 100)}%` : "…")
@@ -1690,10 +1712,15 @@ function note(st) {
   const base = st.note ? st.note + (dl !== undefined && !ld ? ` ${Math.round(dl * 100)}%` : "") :
     st.meeting ? `🎧 Созвон${(st.meeting.apps || []).length ? " (" + st.meeting.apps.join(", ") + ")" : ""} — ` + (st.meeting.mode === "pause" ? "слушаю только по кнопке" : "откликаюсь только на главное имя") : "";   // какая программа — видно сразу (отзыв 17.10, OBS)
   $("note").textContent = [ld && st.note && /^(Загружаю|Скачиваю)/.test(st.note) ? "" : base, ldText].filter(Boolean).join("\n");
+  // строка Лиры сохраняется в «Чате» студии (core/notices.py) — нажать, чтобы открыть; подсказка — где искать потом
+  const kept = !!st.note && !ld && !waitNote && st.note.length >= 12 && !/…\s*$|\d+\s*%\s*$/.test(st.note);
+  $("note").classList.toggle("keep", kept);
+  if (kept && $("ask").style.display !== "block") $("note").title = "Это сообщение останется в «Чате» студии — нажмите, чтобы открыть";
   // созвон или компьютеру не хватает памяти (status.tight) — облик почти неподвижен, кадры редкие
   if (typeof entity !== "undefined") entity.calm = !!(st.meeting && st.meeting.mode === "pause") || !!st.tight;
 }
 
+$("note").addEventListener("click", (e) => { if (!$("note").classList.contains("keep")) return; e.stopPropagation(); const a = api(); if (a && a.open_settings) a.open_settings("chat"); });
 /* когда в карточке есть текст, поле ввода или вопрос «Да/Нет» — сфера становится меньше */
 new MutationObserver(() => {
   const b = $("cap").classList.contains("show") || $("yn").classList.contains("on") || $("ask").style.display === "block";
@@ -1815,7 +1842,17 @@ card.addEventListener("pointercancel", () => { if (hold && hold.by === "mouse") 
 $("y").onclick = () => core.call("confirm_answer", { ok: true }).catch(showErr);
 $("n").onclick = () => core.call("confirm_answer", { ok: false }).catch(showErr);
 $("ya").onclick = () => core.call("confirm_answer", { ok: true, always: true }).catch(showErr);
-$("b-mic").onclick = guard($("b-mic"), () => core.call("mute", { on: !muted }).then(m => { muted = m; $("b-mic").classList.toggle("on", m); $("b-mic").title = m ? window.t("hud.mic_on") : window.t("hud.mic_off"); }).catch(showErr));
+/* №1227 (01.12): «после перезапуска микрофон надо руками выключать, причём жать на кнопку 2 раза». Выключенный микрофон
+   помнится (№649), но значок был тот же — только розовый, а подсказка при запуске — «Выключить микрофон»: человек жал —
+   и включал. Теперь выключенный — перечёркнутый значок и подсказка «Включить микрофон» с первой секунды. */
+const MIC_SVG = { on: '<rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/>',
+  off: '<rect x="9" y="3" width="6" height="11" rx="3" opacity=".55"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3" opacity=".55"/><path d="M4 4l16 16"/>' };
+function micBtn(m) {
+  const b = $("b-mic"); if (!b) return;
+  b.classList.toggle("on", !!m); b.title = m ? window.t("hud.mic_on") : window.t("hud.mic_off");
+  const svg = b.querySelector("svg"); if (svg) svg.innerHTML = m ? MIC_SVG.off : MIC_SVG.on;
+}
+$("b-mic").onclick = guard($("b-mic"), () => core.call("mute", { on: !muted }).then(m => { muted = m; micBtn(m); }).catch(showErr));
 /* Кнопки разделов (30.10, пользователь): первое нажатие — студия на разделе, второе подряд — студия сворачивается */
 const studioToggle = (page) => { const a = api(); if (!a) return; if (a.toggle_settings) a.toggle_settings(page); else a.open_settings(page); };
 $("b-set").onclick = () => { const a = api(); if (a) a.open_settings(); };
@@ -1854,7 +1891,7 @@ function clbSet(st, last) {
 core.on("close_msg", e => { CLB.hid = 0; core.call("close_state").then(st => clbSet(st, e)).catch(() => clbSet({ people: [{ pid: e.pid, name: e.name, unread: 1 }] }, e)); })
   .on("close", e => { if ($("clb").classList.contains("on") || CLB.hid) clbSet(e.state); })
   .on("hello", () => setTimeout(() => core.call("close_state").then(st => clbSet(st)).catch(() => {}), 2000));
-$("clb").onclick = () => { const a = api(); if (a) a.open_settings("close"); };
+$("clb").onclick = () => { const a = api(); if (a) a.open_settings(CLB.pid ? "close:" + CLB.pid : "close"); };   // сразу его переписка (01.12)
 function drbSet(e) {                              // «💬 Разработчик ответил на жалобу №…» — пока не посмотрели
   const el = $("drb");
   if (!e || !e.unread) { el.className = ""; return; }
@@ -1895,10 +1932,12 @@ core.on("hello", d => setRest(d.rest));
 $("b-rst").onclick = () => core.call("rest_end", {}).then(setRest).catch(showErr);
 $("b-rest").onclick = () => window.restToggle();
 $("b-lo").onclick = () => { const a = api(); if (a) a.open_settings("safety"); };
-// жалоба: сначала снимок экрана (каким его видит человек в момент проблемы), потом форма в студии («О программе»)
+// жалоба: сначала снимок экрана (каким его видит человек в момент проблемы), потом форма в студии («О программе»).
+// Жучок самого виджета снимает экран ВМЕСТЕ с виджетом и блокнотом (владелец 01.12: «виджет исчезает, а пульт остаётся…
+// ошибка чаще всего в самом виджете, а он исчезает»): прятать виджет для снимка (№559) — только жучку разделов студии
 $("b-bug").onclick = guard($("b-bug"), async () => {
   note({ note: "Снимаю экран для жалобы…" });
-  try { await core.shot(); } catch (e) { /* без снимка — форма всё равно откроется */ }
+  try { await core.call("bug_shot", {}); } catch (e) { /* без снимка — форма всё равно откроется */ }
   note({ note: "" });
   const a = api(); if (a) a.open_settings("about");
 });

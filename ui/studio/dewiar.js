@@ -122,6 +122,10 @@ function dwRender() {
     const px = $("#dw-px");
     if (document.activeElement !== px && !px.dataset.dirty) px.value = n.proxy || "";
     $("#dw-px-dw").checked = !!n.dewiar;
+    // №1229 (01.12): раздачу прокси Dewiar выключил администратор — «Использовать прокси Dewiar» и «Запасной путь» не
+    // показываем (обещали то, чего нет); остаётся свой прокси — поле выше
+    const dwOff = !!n.dewiar_off && !n.dewiar;
+    $("#dw-px-dw").closest(".switch").style.display = dwOff ? "none" : ""; $("#dw-rv").closest(".switch").style.display = dwOff ? "none" : "";
     $("#dw-rv").checked = n.reserve !== false;
     $("#dw-rv").disabled = !!(n.proxy || n.dewiar);        // свой прокси или прокси Dewiar включены — и так всё через прокси
     $("#dw-rv-hint").dataset.state = n.reserve_used ? "used" : n.reserve_ready ? "ready" : "";
@@ -265,7 +269,8 @@ $("#dw-px-save").onclick = async (ev) => {
 $("#dw-px-dw").onchange = async (ev) => {
   const on = ev.target.checked, res = $("#dw-net-res");
   ev.target.disabled = true; res.className = "res"; res.textContent = on ? "получаю прокси с dewiar.pro и проверяю…" : "выключаю…";
-  try { DW.net = await core.call("net_dewiar", { on }); dwRender(); }
+  try { DW.net = await core.call("net_dewiar", { on }); dwRender();
+        if (on && DW.net.dewiar_off) { res.className = "res"; res.textContent = "Прокси Dewiar сейчас не раздаётся. Если провайдер блокирует dewiar.pro — укажите свой прокси в поле выше (HTTP или SOCKS5)."; } }
   catch (e) { res.className = "res bad"; res.textContent = e.message; }
   ev.target.disabled = false;
 };
@@ -342,9 +347,12 @@ window.studioGo = (p) => {
   // «insight:<id>» (12.11): весточка Радара в виджете — сразу материал в «читалке» Радара
   const m = /^insight:([\w-]+)$/.exec(String(p || "")); if (m) p = "insight";
   const sb = /^sites-blog:([\w-]+)$/.exec(String(p || "")); if (sb) p = "sites";      // 0.93: черновик статьи — сразу «Статьи» сайта
+  // «close:<pid>» (владелец 01.12: «нажатие никуда не вело»): сообщение близкого в виджете или на «Пульте» — сразу его переписка
+  const cp = /^close:([\w-]+)$/.exec(String(p || "")); if (cp) p = "close";
   ($(`nav button[data-p="${p}"]`) || { click() {} }).click();
   if (m) setTimeout(() => window.rdRead && rdRead(m[1]), 250);
   if (sb && typeof stOpen === "function") setTimeout(() => stOpen(sb[1]).then(() => stTab("blog")), 300);
+  if (cp && typeof clOpen === "function") setTimeout(() => clOpen(cp[1]), 300);
 };
 $("#dw-key-go").onclick = async () => { const r = $("#dw-cloud-res"), key = $("#dw-key").value.trim(); if (!key) return; r.className = "res"; r.textContent = "проверяю ключ…";
   try { const c = await core.call("cloud_connect", { key }); DW.cloud = c; cloudFill(c); renderProfiles(); $("#dw-key").value = ""; r.className = "res ok"; r.textContent = "Ключ подключён."; dwLoad(); } catch (e) { r.className = "res bad"; r.textContent = e.message; } };
@@ -396,7 +404,9 @@ const perTaler = (c) => (c && +c.per_taler) || (c && +c.balance > 0 && +c.turns 
 const turnsWord = (n) => { const a = n % 10, b = n % 100; return a === 1 && b !== 11 ? "ответ" : a >= 2 && a <= 4 && (b < 12 || b > 14) ? "ответа" : "ответов"; };
 function cloudFill(c) {
   const card = $("#cloud-card"), chip = $("#nav-cloud");
-  if (!c || !c.connected) { card.style.display = "none"; chip.style.display = "none"; DW.cloud = c || null; dkAccFill(); return; }
+  if (!c || !c.connected) { card.style.display = "none"; chip.style.display = "none"; DW.cloud = c || null; dkAccFill();
+    if (typeof coFill === "function") coFill(c || { connected: false });   // 30.11: «Компания» без облака — экран запуска с кнопкой подключения
+    return; }
   const pct = Math.max(0, Math.min(100, c.percent ?? 0)), err = c.error && c.percent === undefined;
   card.style.display = ""; chip.style.display = "";
   card.className = "cloudc" + (c.empty ? " empty" : c.low ? " low" : ""); chip.className = "cchip" + (c.empty ? " empty" : c.low ? " low" : "");
@@ -883,7 +893,7 @@ core.on("hello", d => {
   else if (q.get("address")) { $("#c-addr").value = q.get("address"); preview({ address: q.get("address") }); }
   else if (q.get("note") && !DW.noteShown) { DW.noteShown = true; ntGoto(q.get("note")); }    // заметка из окна напоминания
   else if (location.hash === "#topup") setTimeout(openTopup, 300);
-  else if (!DW.hashLoaded && /^#plg:[\w-]+$/.test(location.hash)) { DW.hashLoaded = true; setTimeout(() => window.studioGo(location.hash.slice(1)), 300); }
+  else if (!DW.hashLoaded && /^#(?:plg|close|insight):[\w-]+$/.test(location.hash)) { DW.hashLoaded = true; setTimeout(() => window.studioGo(location.hash.slice(1)), 300); }
   else if (!S.llm.active && !location.hash) $('nav button[data-p="brain"]').click();
   // владелец 17.11: «из блокнота „Всё облако — в студии“ — „Мои файлы“ пустые, а через другой раздел — всё есть». Студию
   // открыли сразу на разделе (#docs): кнопку раздела нажали при загрузке, ещё до связи с ядром (S нет — данные раздела не

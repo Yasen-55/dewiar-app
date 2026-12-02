@@ -40,6 +40,17 @@ class ToolsMixin(ConfirmMixin, QuickMixin, AlarmMixin, DevicesMixin, DayMixin):
                 return (f"«{m['title']}» сейчас на паузе после сбоя и вернётся сама через несколько минут — скажи это человеку "
                         "одной фразой; остальное работает.")
             return f"Инструмент {name} выключен пользователем."
+        if isinstance(args, dict) and args.get("_truncated"):
+            # GitHub #45 (19.11): ответ модели оборвался по лимиту длины посреди аргументов, llm.py их «закрыл» (repair_json),
+            # а чат выполнял как есть — save_note сохранял начало заметки и отвечал «Записал». Чтение и поиск — можно (хуже
+            # не будет), а то, что меняет данные, с обрезанными аргументами не делаем: модели — почему и как повторить
+            args = call["args"] = {k: v for k, v in args.items() if k != "_truncated"}
+            if name not in BRACKET_READ:
+                log.warning("✂ %s: аргументы оборвались по лимиту длины — не выполняю", name)
+                turn.tools_err = getattr(turn, "tools_err", []) + [(name, "не выполнено: ответ оборвался по лимиту длины")]
+                return (f"Не выполнено: твой ответ оборвался по лимиту длины посреди аргументов {name} — они дошли не целиком, "
+                        "а с обрезанными данными я ничего не меняю. Повтори вызов короче: длинный текст — частями (сначала начало, "
+                        "потом продолжение тем же инструментом или update_note). Человеку не говори, что сделано.")
         from tools import TOOLS as _BUILTIN
         if name in _BUILTIN and hasattr(self, "health_use"):   # «чем пользуются» (13.11): какие встроенные умения зовёт модель —
             self.health_use("t:" + name)                   # только имя (плагины и MCP — свои имена людей, их не считаем)
@@ -125,6 +136,9 @@ class ToolsMixin(ConfirmMixin, QuickMixin, AlarmMixin, DevicesMixin, DayMixin):
             # дальше за ход — коротко; команда «только посмотреть» — можно ответить «всегда»: такие на этом сервере
             # дальше без вопроса (тот же выбор, что в студии → «Серверы» → «спрашивать только изменения»).
             ro = name == "server_run" and not force and self.toolbox.server_readonly(args)
+            # №1213 (30.11, «Домашний кинотеатр»: «каждый раз просит разрешение на плагин… как включить один раз»): действие
+            # плагина — тоже «всегда»: это действие этого плагина дальше без вопроса (studio → «Безопасность» — вернуть вопрос)
+            plug = not force and not ro and bool(getattr(self, "mcp", None)) and self.mcp.has(name) and not why and not warn_q
             n_conf = getattr(turn, "confirms", 0)
             turn.confirms = n_conf + 1
             if not force and not n_conf and not br_strict and self._just_agreed(turn):
@@ -134,9 +148,12 @@ class ToolsMixin(ConfirmMixin, QuickMixin, AlarmMixin, DevicesMixin, DayMixin):
                 ok = True
             else:
                 turn.asking = title or name                 # №625–628: что ждёт разрешения (если перебьют на вопросе)
-                ok = self._confirm(turn, question, sentences, always=ro, again=n_conf)
+                ok = self._confirm(turn, question, sentences, always="plugin" if plug else ro, again=n_conf)
                 turn.asking = ""
-            if ok == "always":
+            if ok == "always" and plug:
+                self.s.update({"tools": {"confirm": {name: False}}})
+                log.info("🧩 «%s» — дальше без вопроса (ответили «всегда»)", title or name)
+            elif ok == "always":
                 try:
                     srv = self.toolbox.hooks["servers"]
                     s_ = srv.find(str(args.get("server") or ""))

@@ -106,7 +106,7 @@ with sync_playwright() as p:
     ok(["team_set", {"leads_to": "m1"}] in pg.evaluate("calls") and pg.evaluate("TM.leads_to") == "m1", "выбрали Сергея — заявки ему поручением")
     pg.wait_for_timeout(200)
     st = pg.inner_text("#tm-co .cz-steps")
-    ok("Запуск компании" in st and "4 из 5" in st and pg.locator("#tm-co .cz-steps li:not(.on)").count() == 1 and "Telegram-бота" in st,
+    ok("Запуск компании" in st and "из 5" in st and "Осталось 1" in st and pg.locator("#tm-co .cz-steps li:not(.on)").count() == 1 and "Telegram-бота" in st,
        f"«Запуск компании»: 4 из 5 по настоящим данным, остался Telegram-бот: {st[:160]!r}")
     if SHOT:
         pg.locator("#tm-co .cz-steps").screenshot(path=str(Path(SHOT) / "company-steps.png"))
@@ -140,16 +140,45 @@ with sync_playwright() as p:
     ok("8 знаков" in pg.inner_text("#cc-join-res"), "неверный формат — подсказка здесь же, без запроса")
     pg.fill("#cc-join-code", "qwer-ty23"); pg.click("#cc-join-go"); pg.wait_for_timeout(300)
     ok(["cloud_company", {"op": "join", "code": "qwer-ty23"}] in pg.evaluate("calls") and "Вы в компании «Электро Плюс»" in pg.inner_text("#cc-join-res"), "войти по коду — словами")
-    ok(pg.is_visible("#cc-new-go") and pg.is_visible("#cc-new-mv"), "«Вы руководитель? Создайте компанию» — тут же; баланс есть — галочка «Перенести мой баланс»")
-    pg.click("#cc-new-go"); pg.wait_for_timeout(100)
-    ok("название" in pg.inner_text("#cc-new-res"), "без названия — подсказка, без запроса")
-    pg.fill("#cc-new-name", "Свет и Ток"); pg.click("#cc-new-go"); pg.wait_for_timeout(200)
+    # 30.11 (владелец: «в видео — Мозг → создать компанию, а такого нет… причём тут Мозг?»): в «Мозге» — только путь в «Компанию»
+    ok(pg.is_visible("#cc-new-open") and pg.locator("#cc-new-go").count() == 0, "«Мозг»: руководителю — кнопка «Открыть «Компанию»», создания здесь нет")
+    pg.click("#cc-new-open"); pg.wait_for_timeout(500)
+    st = pg.inner_text("#tm-co")
+    ok(pg.is_visible("#p-team") and "Лира для компании" in st and "Назовите компанию" in st and "Пригласите сотрудников" in st
+       and "Откуда придут клиенты" in st and "Расскажите Лире о компании" in st and "0" in pg.inner_text("#tm-co .cz-ring"),
+       "«Компания» без компании — экран запуска: что это даст, четыре шага, кольцо 0 из 4")
+    ok(pg.is_visible("#cz-go") and pg.is_visible("#cz-mv") and pg.locator("#tm-co .cz-path li.now").count() == 1, "первый шаг — прямо здесь; баланс есть — галочка «Перенести мой баланс»")
+    pg.click("#cz-go"); pg.wait_for_timeout(100)
+    ok("название" in pg.inner_text("#cz-res"), "без названия — подсказка, без запроса")
+    pg.fill("#cz-name", "Свет и Ток"); pg.click("#cz-go"); pg.wait_for_timeout(200)
     ok(pg.locator(".dwq").count() == 1 and "баланса компании" in pg.inner_text(".dwq") and "перейдёт" in pg.inner_text(".dwq"), "сначала вопрос: что изменится с деньгами")
     pg.click(".dwq .yes"); pg.wait_for_timeout(300)
-    ok(["cloud_company", {"op": "create", "name": "Свет и Ток", "move": True}] in pg.evaluate("calls") and "создана" in pg.inner_text("#cc-new-res"),
-       "«Создать компанию» — сам, без администратора")
+    ok(["cloud_company", {"op": "create", "name": "Свет и Ток", "move": True}] in pg.evaluate("calls") and "создана" in pg.inner_text("#cz-res"),
+       "«Создать компанию» — сам, без администратора, на экране «Компания»")
+    ok(pg.is_hidden("#tm-tabs") and pg.is_hidden("#tm-boardwrap"), "пока нет ни компании, ни сотрудников — только экран запуска, без пустой доски")
+    # 30.11: метка тела называлась .co-none — как подпись «пока пусто» (мелко и приглушённо), и вся студия бледнела
+    ok(pg.evaluate("document.body.classList.contains('co-empty') && !document.body.classList.contains('co-none')")
+       and pg.evaluate("getComputedStyle(document.body).fontSize") != "12.5px", "без компании студия не бледнеет: метка тела — своя, не «пусто»")
     if SHOT:
-        pg.locator("#cc-join").screenshot(path=str(Path(SHOT) / "company-create.png"))
+        pg.locator("#tm-co").screenshot(path=str(Path(SHOT) / "company-create.png"))
+    pg.close()
+    # 30.11 (владелец: «Лира давно работает на мозгах Dewiar — а первый шаг велит открыть „Мозг“ и подключить модель… дальше
+    # не понимаю»): вошедший аккаунтом dewiar.pro заводит компанию прямо здесь, как и с ключом
+    pg = page(dict(NONE, account=True, site=True, tail=""))
+    pg.evaluate("() => { const b = document.querySelector('nav button[data-p=team]'); b.hidden = false; b.click(); }"); pg.wait_for_timeout(500)
+    ok(pg.is_visible("#cz-name") and pg.is_visible("#cz-go") and pg.locator("#cz-brain").count() == 0 and "Сначала подключите" not in pg.inner_text("#tm-co"),
+       "вход аккаунтом dewiar.pro — первый шаг «Назовите компанию» прямо здесь, без отправки в «Мозг»")
+    pg.close()
+    pg = page({"connected": False})
+    pg.evaluate("() => { const b = document.querySelector('nav button[data-p=team]'); b.hidden = false; b.click(); }"); pg.wait_for_timeout(500)
+    ok(pg.is_visible("#cz-brain") and "Подключить облако Dewiar" in pg.inner_text("#cz-brain") and "счёт Dewiar" in pg.inner_text("#tm-co"),
+       "облака Dewiar нет — сказано зачем (счёт для ответов сотрудников) и одна кнопка «Подключить облако Dewiar»")
+    pg.click("#cz-brain"); pg.wait_for_timeout(500)
+    ok(pg.is_visible("#p-brain"), "кнопка ведёт прямо в подключение облака (раздел «Мозг», мастер «Подключить мозг Dewiar»)")
+    pg.close()
+    pg = page(dict(OWNER, site=True, account=True, company=dict(OWNER["company"], own_wallet=True)))
+    t = pg.inner_text("#cloud-card")
+    ok("за себя вы платите со своего счёта dewiar.pro" in t, "руководитель со счётом сайта: сотрудники — из котла, сам — со своего счёта")
     pg.close()
     # ---------- телефон ----------
     import subprocess, tempfile

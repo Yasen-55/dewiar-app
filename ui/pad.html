@@ -54,7 +54,7 @@
   body:not(.snap) .clip { transition-delay: 0s; }
 
   /* вкладки */
-  #top { display: flex; align-items: center; gap: 4px; padding: 10px 10px 6px 10px; }
+  #top { display: flex; align-items: center; gap: 3px; padding: 10px 10px 6px 10px; }
   #top > .ib { width: 28px; }   /* 1.0.23: рядом с «Пультом» встала вкладка облака — ряд чуть плотнее, чтобы листам хватило места */
   #tabs { display: flex; gap: 4px; overflow-x: auto; scrollbar-width: none; flex: 1; min-width: 0; }
   #tabs::-webkit-scrollbar { display: none; }
@@ -64,6 +64,10 @@
   .tab:hover { background: var(--chip); color: var(--ink); }
   .tab.on { background: var(--chip2); color: var(--ink); box-shadow: var(--shadow); }
   .tab .x { width: 16px; height: 16px; border-radius: 6px; display: grid; place-items: center; opacity: 0; color: var(--muted); }
+  /* 1.1.10: у неактивного листа «×» не занимает места — появляется поверх края при наведении (рядом встала вкладка «Образы»,
+     а два-три листа должны влезать в ряд, как раньше) */
+  .tab { position: relative; } .tab:not(.on):not(.pt):not(.cl):not(.sc) { padding-right: 12px; }
+  .tab:not(.on) .x { position: absolute; right: 4px; top: 50%; margin-top: -8px; background: var(--chip2); }
   .tab:hover .x, .tab.on .x { opacity: .7; } .tab .x:hover { opacity: 1; background: var(--chip2); }
   .tab.drop { box-shadow: inset 2px 0 0 var(--acc); }
   /* 05.11, владелец: замок — запертую вкладку не изменить и не удалить, пока не откроют 🔒 */
@@ -335,11 +339,11 @@
   #ask button.danger { background: #FF6B8A; color: #fff; }
   /* «Пульт Лиры» (1.0.6, ui/padpult.js; макеты владельца 15.11): первая вкладка — чем Лира занята прямо сейчас.
      Обводок нет: цвет, тень, свечение, прозрачность. Движется только настоящее: дышит то, что идёт сейчас; тишина — тихо. */
-  body { --pu-plugbg: rgba(242,179,107,.14); --pu-plug: #f2b36b; --pu-think: #9aa6ff; --pu-mem: #45c7bd; --pu-radar: #c49bff; --pu-lead: #5fd08f; --pu-err: #ef7a6a;
+  body { --pu-close: #ff8fc8; --pu-plugbg: rgba(242,179,107,.14); --pu-plug: #f2b36b; --pu-think: #9aa6ff; --pu-mem: #45c7bd; --pu-radar: #c49bff; --pu-lead: #5fd08f; --pu-err: #ef7a6a;
          --pu-card: rgba(255,255,255,.045); --pu-lift: 0 10px 26px rgba(0,0,0,.28); --pu-glow: rgba(154,166,255,.30);
          --pu-veil: rgba(10,12,20,.55); --pu-leadbg: rgba(95,208,143,.11); }
   /* Радар — фиолетовый (владелец 19.11: «не нравится сочетание зелёный, синий и коричнево-оранжевый»): в одной холодной гамме с бирюзой «Дальше» и синим «Мыслей»; контраст с листом ≥ 4,3 */
-  body.light { --pu-plugbg: rgba(180,95,18,.09); --pu-plug: #b45f12; --pu-think: #4a63d8; --pu-mem: #177e7a; --pu-radar: #7c3aed; --pu-lead: #23784a; --pu-err: #c4473a;
+  body.light { --pu-close: #c2337f; --pu-plugbg: rgba(180,95,18,.09); --pu-plug: #b45f12; --pu-think: #4a63d8; --pu-mem: #177e7a; --pu-radar: #7c3aed; --pu-lead: #23784a; --pu-err: #c4473a;
                --pu-card: rgba(255,255,255,.6); --pu-lift: 0 10px 24px rgba(36,50,74,.12); --pu-glow: rgba(74,99,216,.24);
                --pu-veil: rgba(219,229,241,.72); --pu-leadbg: #e2efe7; }
   /* 18.11 вечер, владелец: «слишком белый блок… нижние на каком-то фоне, скруглённые уголки на углах без скруглений»: тень
@@ -395,6 +399,7 @@
   .pu-ev .e.lead .dot { fill: var(--pu-lead); filter: drop-shadow(0 0 5px var(--pu-lead)); }
   .pu-ev .e.remind .dot, .pu-ev .e.job .dot { fill: var(--pu-mem); }
   .pu-ev .e.plugin .dot { fill: var(--pu-plug); } #pult i.plugin { background: var(--pu-plug); } .pu-tip .pu-k.plugin { color: var(--pu-plug); }
+  .pu-ev .e.close .dot { fill: var(--pu-close); } #pult i.close { background: var(--pu-close); } .pu-tip .pu-k.close { color: var(--pu-close); }   /* «Близкие» — розовым, как 💌 */
   .pu-ev .e.was .dot { stroke-width: 1.5; opacity: .8; }
   .pu-ev .e:hover .dot, .pu-ev .e:focus-visible .dot { r: 7px; }
   .pu-ev .e:focus-visible .hit, .pu-ev .e:hover .hit { fill: var(--pu-glow); }
@@ -462,7 +467,7 @@
   button.pu-ri:hover { text-decoration: underline; } button.pu-ri:focus-visible { outline: 2px solid var(--pu-radar); outline-offset: 2px; border-radius: 4px; }
   /* «Облако Лиры» — вкладка-флешка рядом с «Пультом» (ui/padcloud.js) */
   /* вплотную к «Пульту» — одна пара «режимов» блокнота; при обычной ширине (440) два листа по-прежнему влезают без «⌄» */
-  .tab.cl { width: 30px; padding: 6px 0; justify-content: center; margin-left: -2px; } .tab.pt[hidden] + .tab.cl { margin-left: 0; } .tab.cl .cl-usb { width: 19px; height: 19px; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; transition: transform .2s; }
+  .tab.cl { width: 27px; padding: 6px 0; justify-content: center; margin-left: -2px; } .tab.pt[hidden] + .tab.cl { margin-left: 0; } .tab.cl .cl-usb { width: 19px; height: 19px; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; transition: transform .2s; }
   .tab.cl:hover .cl-usb { transform: translateY(-1.5px); } .tab.cl.on { color: var(--pu-think); }
   body.play .tab.cl { display: none; }
   .tab.cl.hint { color: var(--pu-think); box-shadow: 0 0 0 2px var(--pu-glow); animation: pu-breathe 1.2s ease-in-out infinite; }
@@ -649,6 +654,10 @@
 <script src="pad.js"></script>
 <script src="padpult.js"></script>
 <script src="padcloud.js"></script>
+<script src="assets/holo.js"></script>
+<script src="assets/sceneviz.js"></script>
+<script src="assets/scene.js"></script>
+<script src="padscene.js"></script>
 <script src="padai.js"></script>
 </body>
 </html>
