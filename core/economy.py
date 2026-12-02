@@ -1,4 +1,4 @@
-"""Экономный режим (0.63; план «Идей Лиры»: «простые вопросы — недорогой модели, трудные — сильной: тот же ответ
+﻿"""Экономный режим (0.63; план «Идей Лиры»: «простые вопросы — недорогой модели, трудные — сильной: тот же ответ
 дешевле»). Для своего ключа сервиса (OpenRouter, OpenAI, Claude, DeepSeek…): в профиле «Мозга» поле economy — модель того
 же сервиса для простого. Простое — короткая разговорная реплика человека без поручений, картинок и вложений, не середина
 цепочки действий и не «сложная просьба» (над ней модель думает). Остальное — основной модели; дешёвая не ответила — тот
@@ -18,6 +18,12 @@ HARD = re.compile(
 CHEAP = ("gpt-4.1-nano", "gpt-4o-mini", "gpt-4.1-mini", "gpt-5-nano", "gpt-5-mini", "claude-haiku", "claude-3-5-haiku", "claude-3-haiku",
          "gemini-2.5-flash-lite", "gemini-2.0-flash-lite", "gemini-flash-lite", "gemini-2.5-flash", "gemini-2.0-flash", "deepseek-chat",
          "mistral-small", "ministral", "llama-3.1-8b", "qwen3-8b", "qwen3-4b", "qwen2.5-7b", "qwen-turbo", "yandexgpt-lite", "gigachat-lite")
+
+CODE_RX = re.compile(
+    r"(?:код|программ|скрипт|функци|класс|sql|html|css|python|javascript|typescript|bash|powershell|рефактор|дебаг|баг|ошибк\w*\s+в\s+код)",
+    re.I,
+)
+TRANSLATE_RX = re.compile(r"(?:переведи|перевод|на\s+(?:английский|немецкий|французский|испанский|болгарский|русский))", re.I)
 
 
 def simple(text, history=(), images=False):
@@ -40,6 +46,24 @@ def model_for(prof, text, history=(), images=False, think=False):
     return cheap if simple(text, history, images) else ""
 
 
+def task_model(prof, text, history=(), images=False, think=False):
+    """-> модел за специализирана задача (код / превод) от текущия профил или "" ако няма зададена."""
+    p = prof or {}
+    if images or think or p.get("cloud"):
+        return ""
+    t = str(text or "").strip()
+    if not t:
+        return ""
+    cur = str(p.get("model") or "").strip()
+    code_m = str(p.get("code_model") or "").strip()
+    if code_m and code_m != cur and CODE_RX.search(t):
+        return code_m
+    tr_m = str(p.get("translate_model") or "").strip()
+    if tr_m and tr_m != cur and TRANSLATE_RX.search(t):
+        return tr_m
+    return ""
+
+
 # не нашлась известная — по примете в имени: mini, nano, haiku, flash, lite, small, 7–9b
 CHEAP_RX = re.compile(r"(?:^|[-_/:.])(?:mini|nano|haiku|flash|lite|small|turbo|[789]b)(?:$|[-_/:.])", re.I)
 SIDE_RX = re.compile(r"embed|rerank|vision|whisper|tts|audio|image|guard|moderat", re.I)
@@ -53,3 +77,8 @@ def suggest(models, current=""):
             if c in m.lower():
                 return m
     return next((m for m in ms if CHEAP_RX.search(m)), "")
+```[cite: 1]
+
+**Следваща стъпка:** Запиши горния код в `C:\Users\Dell\Documents\GitHub\Dewiar\core\economy.py` (с UTF-8) и провери в PowerShell, че `task_model` се импортира и връща очаквания модел при тестов профил с `"code_model"`.
+
+*Проверка за успех:* Командата за тест отпечатва името на модела за код без грешки и без да променя `model_for` и `simple`[cite: 1].
